@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
+import { evaluateMemberCheckInAccess } from '../../lib/billing';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import {
   formatDaysOfWeek,
@@ -26,10 +27,12 @@ import {
   performStaffQrCheckIn,
   performStaffSelfCheckIn,
 } from '../../services/attendance';
+import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { subscribeClassSchedulesByPolo } from '../../services/schedules';
 import { getStudentByUidOrEmail } from '../../services/students';
-import type { Attendance, ClassSchedule, Student } from '../../types/models';
+import type { Attendance, BillingSettings, ClassSchedule, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { QrScanner } from '../../components/qr/QrScanner';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
@@ -52,6 +55,7 @@ export function StaffCheckInPage() {
 
   const [activeTab, setActiveTab] = useState<CheckInTab>('aula');
   const [scanState, setScanState] = useState<ScanState>({ status: 'scanning' });
+  const [billingSettings, setBillingSettings] = useState<BillingSettings>(DEFAULT_BILLING_SETTINGS);
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [linkedStudent, setLinkedStudent] = useState<Student | null>(null);
@@ -66,8 +70,23 @@ export function StaffCheckInPage() {
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
+    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
+    return () => {
+      window.clearInterval(timer);
+      unsubBilling();
+    };
   }, []);
+
+  const accessEval = useMemo(
+    () =>
+      evaluateMemberCheckInAccess({
+        userProfile,
+        studentProfile: linkedStudent,
+        billingSettings,
+        now,
+      }),
+    [userProfile, linkedStudent, billingSettings, now],
+  );
 
   const loadPersonalStatus = useCallback(async () => {
     if (!userProfile) return;
@@ -132,6 +151,7 @@ export function StaffCheckInPage() {
         poloId: selectedPoloId,
         schedule,
         linkedStudent,
+        billingSettings,
       });
       showToast('Check-in registrado e aprovado automaticamente!', 'success');
       await loadPersonalStatus();
@@ -153,6 +173,7 @@ export function StaffCheckInPage() {
           user: userProfile,
           rawQrText,
           linkedStudent,
+          billingSettings,
         });
         setScanState({ status: 'success', date: result.date });
         showToast('Check-in via QR Code aprovado automaticamente!', 'success');
@@ -165,7 +186,7 @@ export function StaffCheckInPage() {
         setScanState({ status: 'error', message });
       }
     },
-    [userProfile, linkedStudent, loadPersonalStatus, showToast],
+    [userProfile, linkedStudent, billingSettings, loadPersonalStatus, showToast],
   );
 
   if (!userProfile) return null;
@@ -199,7 +220,15 @@ export function StaffCheckInPage() {
           </div>
         </div>
 
-        {loadingPolos || loadingPersonal ? (
+        {!accessEval.allowed ? (
+          <CheckInAccessBanner evaluation={accessEval} />
+        ) : null}
+
+        {accessEval.allowed && accessEval.inGracePeriod ? (
+          <CheckInAccessBanner evaluation={accessEval} compact />
+        ) : null}
+
+        {!accessEval.allowed ? null : loadingPolos || loadingPersonal ? (
           <CardSkeleton rows={3} />
         ) : !selectedPolo ? (
           <EmptyState

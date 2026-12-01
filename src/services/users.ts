@@ -11,14 +11,31 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  BILLING_DUE_DAY,
+  computeInitialAccessOnEnrollment,
+  isPayingRole,
+} from '../lib/billing';
 import { getTodayDateString } from '../lib/dates';
-import { createSecondaryAuthUser, db, tryCallDeleteUserPermanently } from '../lib/firebase';
+import {
+  createSecondaryAuthUser,
+  db,
+  tryCallDeleteUserPermanently,
+} from '../lib/firebase';
+import { tryCancelActiveMpSubscription } from './billing';
 import type { CreateStaffUserValues, UpdateStaffUserValues } from '../schemas/polo';
-import type { Polo, UserProfile, UserRole } from '../types/models';
+import type {
+  BillingMode,
+  PaymentStatus,
+  Polo,
+  UserProfile,
+  UserRole,
+} from '../types/models';
 
 function getDb() {
   if (!db) throw new Error('Firebase Firestore não inicializado.');
@@ -34,7 +51,21 @@ export function mapUserProfile(uid: string, data: Record<string, unknown>): User
     poloIds: Array.isArray(data.poloIds) ? (data.poloIds as string[]) : [],
     active: Boolean(data.active ?? true),
     photoUrl: (data.photoUrl as string | null) ?? null,
+    planId: (data.planId as string | null) ?? null,
+    planName: (data.planName as string | null) ?? null,
+    subscriptionId: (data.subscriptionId as string | null) ?? null,
+    billingMode: (data.billingMode as BillingMode | undefined) ?? undefined,
+    billingExempt:
+      data.billingExempt !== undefined ? Boolean(data.billingExempt) : undefined,
+    scholarshipGrantedBy: (data.scholarshipGrantedBy as string | null) ?? null,
+    scholarshipReason: (data.scholarshipReason as string | null) ?? null,
+    paymentStatus: (data.paymentStatus as PaymentStatus | undefined) ?? undefined,
+    dueDay: data.dueDay !== undefined ? Number(data.dueDay) : BILLING_DUE_DAY,
+    accessValidUntil: (data.accessValidUntil as UserProfile['accessValidUntil']) ?? null,
+    manualAccessOverrideUntil:
+      (data.manualAccessOverrideUntil as UserProfile['manualAccessOverrideUntil']) ?? null,
     createdAt: (data.createdAt as UserProfile['createdAt']) ?? null,
+    updatedAt: (data.updatedAt as UserProfile['updatedAt']) ?? null,
   };
 }
 
@@ -65,12 +96,18 @@ export async function ensureStudentUserProfile(params: {
     return mapUserProfile(snap.id, snap.data());
   }
 
+  const initial = computeInitialAccessOnEnrollment(new Date());
   const profileData = {
     name: params.name.trim() || 'Aluno IFPJJ',
     email: params.email.trim().toLowerCase(),
     role: 'aluno' as const,
     poloIds: [] as string[],
     active: true,
+    billingMode: 'mp_mensal_pix' as const,
+    billingExempt: false,
+    paymentStatus: 'pendente' as const,
+    dueDay: BILLING_DUE_DAY,
+    accessValidUntil: Timestamp.fromDate(initial.accessValidUntil),
     createdAt: serverTimestamp(),
   };
   await setDoc(ref, profileData);
@@ -81,6 +118,11 @@ export async function ensureStudentUserProfile(params: {
     role: 'aluno',
     poloIds: [],
     active: true,
+    billingMode: 'mp_mensal_pix',
+    billingExempt: false,
+    paymentStatus: 'pendente',
+    dueDay: BILLING_DUE_DAY,
+    accessValidUntil: profileData.accessValidUntil,
     createdAt: new Date().toISOString(),
   };
 }
@@ -143,12 +185,19 @@ export async function createStaffAccount(
   );
 
   const batch = writeBatch(firestore);
+  const paying = isPayingRole(values.role);
+  const initial = computeInitialAccessOnEnrollment(new Date());
   batch.set(doc(firestore, 'users', newUid), {
     name: values.name.trim(),
     email: values.email.trim().toLowerCase(),
     role: values.role,
     poloIds: values.poloIds,
     active: values.active,
+    billingMode: paying ? 'mp_mensal_pix' : 'bolsista',
+    billingExempt: !paying,
+    paymentStatus: paying ? 'pendente' : 'isento',
+    dueDay: BILLING_DUE_DAY,
+    accessValidUntil: paying ? Timestamp.fromDate(initial.accessValidUntil) : null,
     createdAt: serverTimestamp(),
   });
 
@@ -400,7 +449,7 @@ async function ensureDemotedStudentRecord(params: {
     totalClasses: 0,
     lastCheckInDate: null,
     paymentStatus: 'pendente',
-    dueDay: 10,
+    dueDay: BILLING_DUE_DAY,
     enrolledAt: today,
     deactivatedAt: null,
     createdAt: serverTimestamp(),
@@ -542,12 +591,18 @@ export async function createMonitorAccountForPolo(params: {
   );
 
   const batch = writeBatch(firestore);
+  const initial = computeInitialAccessOnEnrollment(new Date());
   batch.set(doc(firestore, 'users', newUid), {
     name: params.name.trim(),
     email: params.email.trim().toLowerCase(),
     role: 'monitor',
     poloIds: [params.poloId],
     active: true,
+    billingMode: 'mp_mensal_pix',
+    billingExempt: false,
+    paymentStatus: 'pendente',
+    dueDay: BILLING_DUE_DAY,
+    accessValidUntil: Timestamp.fromDate(initial.accessValidUntil),
     createdAt: serverTimestamp(),
   });
   batch.update(doc(firestore, 'polos', params.poloId), {
@@ -560,5 +615,8 @@ export async function createMonitorAccountForPolo(params: {
 
 export async function toggleUserActive(uid: string, active: boolean): Promise<void> {
   const firestore = getDb();
-  await updateDoc(doc(firestore, 'users', uid), { active });
+  if (!active) {
+    await tryCancelActiveMpSubscription(uid, 'Conta desativada no sistema IFPJJ.');
+  }
+  await updateDoc(doc(firestore, 'users', uid), { active, updatedAt: serverTimestamp() });
 }

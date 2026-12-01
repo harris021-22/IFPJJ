@@ -90,6 +90,7 @@ export function RecordPaymentModal({
             <option value="pix">Pix</option>
             <option value="cartao">Cartão</option>
             <option value="dinheiro">Dinheiro</option>
+            <option value="saldo_mp">Saldo MP</option>
           </select>
         </div>
 
@@ -318,6 +319,7 @@ export function DirectStudentPaymentModal({
               <option value="pago">Pago</option>
               <option value="pendente">Pendente</option>
               <option value="atrasado">Atrasado</option>
+              <option value="bolsista">Bolsista</option>
             </select>
           </div>
           {statusVal === 'pago' ? (
@@ -332,6 +334,7 @@ export function DirectStudentPaymentModal({
                 <option value="pix">Pix</option>
                 <option value="cartao">Cartão</option>
                 <option value="dinheiro">Dinheiro</option>
+                <option value="saldo_mp">Saldo MP</option>
               </select>
             </div>
           ) : null}

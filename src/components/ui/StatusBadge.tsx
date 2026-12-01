@@ -41,6 +41,26 @@ export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
       label: 'Atrasado',
       className: 'bg-red-50 text-red-700 border-red-200',
     },
+    bolsista: {
+      label: 'Bolsista',
+      className: 'bg-blue-50 text-blue-700 border-blue-200',
+    },
+    isento: {
+      label: 'Isento',
+      className: 'bg-slate-100 text-slate-700 border-slate-200',
+    },
+    dispensado_inativo: {
+      label: 'Dispensado',
+      className: 'bg-slate-100 text-slate-600 border-slate-200',
+    },
+    estornado: {
+      label: 'Estornado',
+      className: 'bg-purple-50 text-purple-700 border-purple-200',
+    },
+    cancelado: {
+      label: 'Cancelado',
+      className: 'bg-slate-100 text-slate-500 border-slate-200',
+    },
   };
 
   const cfg = styles[status] ?? styles.pendente;

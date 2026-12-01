@@ -80,6 +80,148 @@ export async function tryCallDeleteUserPermanently(params: {
   }
 }
 
+export interface CallableAvailabilityError {
+  available: boolean;
+  message?: string;
+}
+
+function mapCallableErrorMessage(err: unknown, fallbackMessage: string): string {
+  const code = (err as { code?: string })?.code ?? '';
+  const msg = (err as { message?: string })?.message ?? '';
+  if (
+    code === 'functions/not-found' ||
+    code === 'functions/unavailable' ||
+    code === 'functions/unimplemented' ||
+    msg.toLowerCase().includes('cors') ||
+    msg.toLowerCase().includes('network')
+  ) {
+    return 'Integração Mercado Pago / Cloud Functions (plano Blaze) ainda não publicada neste ambiente. Procure o Administrador ou Professor para pagamento em dinheiro.';
+  }
+  if (code === 'functions/failed-precondition') {
+    return msg || 'Gateway Mercado Pago ainda não configurado pelo Administrador.';
+  }
+  return msg || fallbackMessage;
+}
+
+export async function callCreateCardSubscription(params: {
+  planId: string;
+  referenceMonth?: string;
+}): Promise<{ preapprovalId: string; initPoint: string; status: string }> {
+  if (!functions) {
+    throw new Error('Firebase Functions não inicializado.');
+  }
+  try {
+    const fn = httpsCallable<
+      { planId: string; referenceMonth?: string },
+      { preapprovalId: string; initPoint: string; status: string }
+    >(functions, 'createCardSubscription');
+    const res = await fn(params);
+    return res.data;
+  } catch (err: unknown) {
+    throw new Error(mapCallableErrorMessage(err, 'Não foi possível iniciar a assinatura no cartão.'));
+  }
+}
+
+export async function callCreatePixPayment(params: {
+  planId: string;
+  referenceMonth: string;
+}): Promise<{
+  paymentId: string;
+  mpPaymentId: string;
+  qrCodeBase64: string;
+  copyPaste: string;
+  expiresAtIso: string | null;
+  status: string;
+  reused?: boolean;
+}> {
+  if (!functions) {
+    throw new Error('Firebase Functions não inicializado.');
+  }
+  try {
+    const fn = httpsCallable<
+      { planId: string; referenceMonth: string },
+      {
+        paymentId: string;
+        mpPaymentId: string;
+        qrCodeBase64: string;
+        copyPaste: string;
+        expiresAtIso: string | null;
+        status: string;
+        reused?: boolean;
+      }
+    >(functions, 'createPixPayment');
+    const res = await fn(params);
+    return res.data;
+  } catch (err: unknown) {
+    throw new Error(mapCallableErrorMessage(err, 'Não foi possível gerar o Pix no Mercado Pago.'));
+  }
+}
+
+export async function callCancelMemberSubscription(params: {
+  targetUid: string;
+  reason?: string;
+}): Promise<{ cancelled: boolean; mpCancelled: boolean }> {
+  if (!functions) {
+    return { cancelled: false, mpCancelled: false };
+  }
+  try {
+    const fn = httpsCallable<
+      { targetUid: string; reason?: string },
+      { cancelled: boolean; mpCancelled: boolean }
+    >(functions, 'cancelMemberSubscription');
+    const res = await fn(params);
+    return res.data;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'functions/permission-denied' || code === 'functions/unauthenticated') {
+      throw err;
+    }
+    return { cancelled: false, mpCancelled: false };
+  }
+}
+
+export async function callCheckMercadoPagoStatus(): Promise<{
+  connected: boolean;
+  hasAccessToken: boolean;
+  hasWebhookSecret: boolean;
+  accountEmail?: string | null;
+  accountId?: string | number | null;
+  liveMode?: boolean;
+  error?: string;
+}> {
+  if (!functions) {
+    return {
+      connected: false,
+      hasAccessToken: false,
+      hasWebhookSecret: false,
+      error: 'Firebase Functions não inicializado.',
+    };
+  }
+  try {
+    const fn = httpsCallable<
+      Record<string, never>,
+      {
+        connected: boolean;
+        hasAccessToken: boolean;
+        hasWebhookSecret: boolean;
+        accountEmail?: string | null;
+        accountId?: string | number | null;
+        liveMode?: boolean;
+        error?: string;
+      }
+    >(functions, 'checkMercadoPagoStatus');
+    const res = await fn({});
+    return res.data;
+  } catch (err: unknown) {
+    return {
+      connected: false,
+      hasAccessToken: false,
+      hasWebhookSecret: false,
+      error: mapCallableErrorMessage(err, 'Backend Cloud Functions ainda não publicado.'),
+    };
+  }
+}
+
 /**
  * Cria um usuário no Firebase Auth usando uma instância secundária temporária,
  * evitando deslogar o Administrador ou Professor atualmente conectado.

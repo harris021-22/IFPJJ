@@ -1,6 +1,7 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'developer' | 'admin' | 'professor' | 'monitor' | 'aluno';
+export type PayingRole = 'developer' | 'professor' | 'monitor' | 'aluno';
 
 export type BeltColor =
   | 'branca'
@@ -15,10 +16,47 @@ export type BeltColor =
 
 export type StudentStatus = 'ativo' | 'inativo' | 'pendente_aprovacao';
 export type ApprovalStatus = 'aprovado' | 'pendente' | 'recusado';
-export type PaymentStatus = 'pago' | 'pendente' | 'atrasado';
-export type PaymentMethod = 'pix' | 'cartao' | 'dinheiro';
+export type PaymentStatus =
+  | 'pago'
+  | 'pendente'
+  | 'atrasado'
+  | 'bolsista'
+  | 'isento'
+  | 'dispensado_inativo'
+  | 'estornado'
+  | 'cancelado';
+export type PaymentMethod = 'pix' | 'cartao' | 'dinheiro' | 'saldo_mp';
+export type BillingMode = 'mp_recorrente' | 'mp_mensal_pix' | 'dinheiro' | 'bolsista';
+export type PlanInterval = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
+export type SubscriptionStatus =
+  | 'aguardando_adesao'
+  | 'ativa'
+  | 'atrasada'
+  | 'pausada'
+  | 'cancelada';
+export type PaymentSource =
+  | 'mercadopago_recorrente'
+  | 'mercadopago_pix'
+  | 'manual_dinheiro'
+  | 'bolsista'
+  | 'manual';
+export type CashSettlementStatus = 'nao_aplicavel' | 'pendente_repasse' | 'repassado_admin';
 
-export interface UserProfile {
+export interface UserBillingFields {
+  planId?: string | null;
+  planName?: string | null;
+  subscriptionId?: string | null;
+  billingMode?: BillingMode;
+  billingExempt?: boolean;
+  scholarshipGrantedBy?: string | null;
+  scholarshipReason?: string | null;
+  paymentStatus?: PaymentStatus;
+  dueDay?: number;
+  accessValidUntil?: Timestamp | string | null;
+  manualAccessOverrideUntil?: Timestamp | string | null;
+}
+
+export interface UserProfile extends UserBillingFields {
   uid: string;
   name: string;
   email: string;
@@ -27,6 +65,7 @@ export interface UserProfile {
   active: boolean;
   photoUrl?: string | null;
   createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
 export interface ProfessorSummary {
@@ -66,6 +105,15 @@ export interface Student {
   lastCheckInDate?: string | null;
   paymentStatus: PaymentStatus;
   dueDay: number;
+  planId?: string | null;
+  planName?: string | null;
+  subscriptionId?: string | null;
+  billingMode?: BillingMode;
+  billingExempt?: boolean;
+  scholarshipGrantedBy?: string | null;
+  scholarshipReason?: string | null;
+  accessValidUntil?: Timestamp | string | null;
+  manualAccessOverrideUntil?: Timestamp | string | null;
   enrolledAt: string;
   deactivatedAt?: string | null;
   photoUrl?: string | null;
@@ -161,5 +209,105 @@ export interface Payment {
   paidAt?: string | null;
   status: PaymentStatus;
   method?: PaymentMethod | null;
+  payerKey?: string | null;
+  payerUid?: string | null;
+  payerRole?: PayingRole | null;
+  graceEndDate?: string | null;
+  source?: PaymentSource | null;
+  planId?: string | null;
+  planNameSnapshot?: string | null;
+  subscriptionId?: string | null;
+  mpPaymentId?: string | null;
+  mpAuthorizedPaymentId?: string | null;
+  mpStatus?: string | null;
+  mpStatusDetail?: string | null;
+  mpFeeAmount?: number | null;
+  netAmount?: number | null;
+  pixQrCodeBase64?: string | null;
+  pixCopyPaste?: string | null;
+  pixExpiresAt?: Timestamp | string | null;
+  checkoutUrl?: string | null;
+  confirmedBy?: string | null;
+  receivedByUid?: string | null;
+  receivedByName?: string | null;
+  cashSettlementStatus?: CashSettlementStatus | null;
+  cashSettledByAdminUid?: string | null;
+  cashSettledAt?: Timestamp | string | null;
+  notes?: string | null;
   updatedAt?: Timestamp | string | null;
+}
+
+export interface Plan {
+  id: string;
+  name: string;
+  description: string;
+  amount: number;
+  interval: PlanInterval;
+  frequency: number;
+  frequencyType: 'months';
+  active: boolean;
+  isDefault: boolean;
+  allowedRoles: PayingRole[];
+  poloIds: string[];
+  mpPreapprovalPlanId?: string | null;
+  priceVersion: number;
+  createdBy?: string | null;
+  createdAt?: Timestamp | string | null;
+  updatedBy?: string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
+export interface BillingSettings {
+  id: 'default';
+  gateway: 'mercadopago';
+  gatewayConnected: boolean;
+  environment: 'sandbox' | 'production';
+  defaultPlanId: string | null;
+  dueDay: number;
+  graceUntilDay: number;
+  invoiceGenerationDay: number;
+  blockCheckInWhenOverdue: boolean;
+  allowRecurringCard: boolean;
+  allowMonthlyPix: boolean;
+  allowProfessorCashAndScholarship: boolean;
+  updatedBy?: string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
+export interface Subscription {
+  id: string;
+  payerKey: string;
+  payerUid?: string | null;
+  studentId?: string | null;
+  payerRole: PayingRole;
+  payerName: string;
+  poloId: string;
+  planId: string;
+  planNameSnapshot: string;
+  amount: number;
+  billingMode: BillingMode;
+  status: SubscriptionStatus;
+  dueDay: number;
+  mpPreapprovalId?: string | null;
+  mpInitPoint?: string | null;
+  mpPayerEmail?: string | null;
+  lastPaidMonth?: string | null;
+  nextBillingDate?: string | null;
+  failedAttempts: number;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
+export interface AuditLog {
+  id: string;
+  action: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: UserRole;
+  targetUid?: string | null;
+  targetName?: string | null;
+  poloId?: string | null;
+  details?: Record<string, unknown> | null;
+  reason?: string | null;
+  createdAt?: Timestamp | string | null;
 }

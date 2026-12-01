@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Award,
@@ -11,21 +11,25 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { BILLING_DUE_DAY, evaluateMemberCheckInAccess } from '../../lib/billing';
 import { formatDateBR, formatDurationSince, getTodayDateString } from '../../lib/dates';
 import {
   checkStudentCheckedInToday,
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
+import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { getPolosByIds } from '../../services/polos';
-import type { CheckInRequest, Polo } from '../../types/models';
+import type { BillingSettings, CheckInRequest, Polo } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { BeltBadge, BeltVisualBar } from '../../components/ui/BeltBadge';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { PaymentStatusBadge } from '../../components/ui/StatusBadge';
 
 export function StudentHomePage() {
-  const { studentProfile, refreshStudentProfile } = useAuth();
+  const { userProfile, studentProfile, refreshStudentProfile } = useAuth();
   const [polo, setPolo] = useState<Polo | null>(null);
+  const [billingSettings, setBillingSettings] = useState<BillingSettings>(DEFAULT_BILLING_SETTINGS);
   const [checkedInToday, setCheckedInToday] = useState(false);
   const [todayRequest, setTodayRequest] = useState<CheckInRequest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,11 +77,26 @@ export function StudentHomePage() {
       },
     );
 
+    const unsubBilling = subscribeBillingSettings((s) => {
+      if (active) setBillingSettings(s);
+    });
+
     return () => {
       active = false;
       unsubReq();
+      unsubBilling();
     };
   }, [studentId, studentPoloId, studentLastCheckInDate, today, refreshStudentProfile]);
+
+  const accessEval = useMemo(
+    () =>
+      evaluateMemberCheckInAccess({
+        userProfile,
+        studentProfile,
+        billingSettings,
+      }),
+    [userProfile, studentProfile, billingSettings],
+  );
 
   if (!studentProfile) return null;
 
@@ -94,6 +113,8 @@ export function StudentHomePage() {
         <CardSkeleton rows={4} />
       ) : (
         <div className="space-y-5">
+          <CheckInAccessBanner evaluation={accessEval} compact />
+
           {/* Card Principal de Check-in */}
           <div className="rounded-2xl border border-slate-200 bg-[#0F172A] p-6 text-white shadow-sm">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -214,16 +235,24 @@ export function StudentHomePage() {
               <p className="mt-3 text-xs text-slate-600">
                 Dia de vencimento cadastrado:{' '}
                 <strong className="tabular-nums text-slate-900">
-                  todo dia {studentProfile.dueDay}
+                  todo dia {studentProfile.dueDay || BILLING_DUE_DAY}
                 </strong>
                 .
               </p>
-              <Link
-                to="/aluno/historico"
-                className="mt-3 inline-block text-xs font-bold text-[#C81E1E] hover:underline"
-              >
-                Consultar histórico de pagamentos
-              </Link>
+              <div className="mt-3 flex flex-wrap items-center gap-4">
+                <Link
+                  to="/minha-mensalidade"
+                  className="inline-block text-xs font-bold text-[#C81E1E] hover:underline"
+                >
+                  Pagar / Gerenciar Mensalidade
+                </Link>
+                <Link
+                  to="/aluno/historico"
+                  className="inline-block text-xs font-semibold text-slate-600 hover:underline"
+                >
+                  Ver histórico completo
+                </Link>
+              </div>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">

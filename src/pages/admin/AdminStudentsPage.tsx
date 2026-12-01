@@ -98,7 +98,7 @@ export function AdminStudentsPage() {
           totalClasses: 0,
           lastCheckInDate: null,
           paymentStatus: 'pendente',
-          dueDay: 10,
+          dueDay: 5,
           enrolledAt: today,
           deactivatedAt: null,
         }));
@@ -339,6 +339,7 @@ export function AdminStudentsPage() {
             <option value="pago">Pago</option>
             <option value="pendente">Pendente</option>
             <option value="atrasado">Atrasado</option>
+            <option value="bolsista">Bolsista</option>
           </select>
         </div>
       </div>

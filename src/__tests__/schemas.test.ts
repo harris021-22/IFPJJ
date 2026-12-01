@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { loginSchema, signUpSchema } from '../schemas/auth';
+import {
+  billingSettingsSchema,
+  cashPaymentSchema,
+  manualOverrideSchema,
+  planSchema,
+  scholarshipSchema,
+} from '../schemas/billing';
 import { poloSchema, updateStaffUserSchema } from '../schemas/polo';
 import { generateMonthlyPaymentsSchema, recordPaymentSchema } from '../schemas/payment';
 import { parseQrPayload } from '../schemas/qr';
@@ -130,5 +137,43 @@ describe('Schemas Zod — IFPJJ', () => {
         defaultAmount: 180,
       }).success,
     ).toBe(true);
+
+    expect(
+      planSchema.safeParse({
+        name: 'Plano Mensal IFPJJ',
+        description: 'Acesso completo',
+        amount: 180,
+        interval: 'monthly',
+        active: true,
+        isDefault: true,
+        poloIds: [],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      billingSettingsSchema.safeParse({
+        environment: 'sandbox',
+        gatewayConnected: false,
+        blockCheckInWhenOverdue: true,
+        dueDay: 5,
+        graceUntilDay: 15,
+        allowRecurringCard: true,
+        allowMonthlyPix: true,
+        allowProfessorCashAndScholarship: true,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      cashPaymentSchema.safeParse({
+        referenceMonth: '2026-12',
+        amount: 180,
+        notes: 'Pago em espécie',
+      }).success,
+    ).toBe(true);
+
+    expect(scholarshipSchema.safeParse({ reason: 'Projeto social' }).success).toBe(true);
+    expect(manualOverrideSchema.safeParse({ days: 3, reason: 'Combinado sexta' }).success).toBe(
+      true,
+    );
   });
 });

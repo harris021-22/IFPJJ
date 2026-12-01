@@ -48,7 +48,7 @@ export function StudentFormModal({
       stripes: 0,
       currentBeltDate: today,
       paymentStatus: 'pendente',
-      dueDay: 10,
+      dueDay: 5,
       enrolledAt: today,
     },
   });
@@ -81,8 +81,14 @@ export function StudentFormModal({
         currentBelt: student.currentBelt,
         stripes: student.stripes,
         currentBeltDate: student.currentBeltDate || today,
-        paymentStatus: student.paymentStatus,
-        dueDay: student.dueDay || 10,
+        paymentStatus:
+          student.paymentStatus === 'bolsista' ||
+          student.paymentStatus === 'pago' ||
+          student.paymentStatus === 'pendente' ||
+          student.paymentStatus === 'atrasado'
+            ? student.paymentStatus
+            : 'pendente',
+        dueDay: student.dueDay || 5,
         enrolledAt: student.enrolledAt || today,
       });
     } else {
@@ -101,7 +107,7 @@ export function StudentFormModal({
         stripes: 0,
         currentBeltDate: today,
         paymentStatus: 'pendente',
-        dueDay: 10,
+        dueDay: 5,
         enrolledAt: today,
       });
     }
@@ -330,6 +336,7 @@ export function StudentFormModal({
                 <option value="pago">Pago</option>
                 <option value="pendente">Pendente</option>
                 <option value="atrasado">Atrasado</option>
+                <option value="bolsista">Bolsista</option>
               </select>
             </div>
             <div>

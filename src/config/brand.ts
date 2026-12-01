@@ -1,10 +1,20 @@
-import type { BeltColor, PaymentMethod, UserRole } from '../types/models';
+import type {
+  BeltColor,
+  BillingMode,
+  CashSettlementStatus,
+  PaymentMethod,
+  PlanInterval,
+  UserRole,
+} from '../types/models';
 
 export const BRAND = {
   shortName: 'IFPJJ',
   fullName: 'IFPJJ — Rede de Jiu-Jitsu',
   tagline: 'Gestão de Polos, Tatame e Graduações',
   defaultMonthlyFee: 180,
+  defaultDueDay: 5,
+  defaultGraceUntilDay: 15,
+  defaultPlanName: 'Plano Mensal IFPJJ',
 } as const;
 
 export interface BeltMeta {
@@ -121,4 +131,25 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   pix: 'Pix',
   cartao: 'Cartão',
   dinheiro: 'Dinheiro',
+  saldo_mp: 'Saldo MP',
+};
+
+export const BILLING_MODE_LABELS: Record<BillingMode, string> = {
+  mp_recorrente: 'Cartão Recorrente (MP)',
+  mp_mensal_pix: 'Pix Mensal (MP)',
+  dinheiro: 'Dinheiro (Presencial)',
+  bolsista: 'Bolsista (Isento)',
+};
+
+export const PLAN_INTERVAL_LABELS: Record<PlanInterval, string> = {
+  monthly: 'Mensal',
+  quarterly: 'Trimestral',
+  semiannual: 'Semestral',
+  annual: 'Anual',
+};
+
+export const CASH_SETTLEMENT_LABELS: Record<CashSettlementStatus, string> = {
+  nao_aplicavel: 'Não aplicável',
+  pendente_repasse: 'Pendente de repasse',
+  repassado_admin: 'Repassado ao Admin',
 };

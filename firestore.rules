@@ -75,6 +75,23 @@ service cloud.firestore {
         : '';
     }
 
+    function isBillingBlockingEnabled() {
+      return exists(/databases/$(database)/documents/billingSettings/default)
+        && get(/databases/$(database)/documents/billingSettings/default).data.get('blockCheckInWhenOverdue', false) == true;
+    }
+
+    function hasOwnCheckInBillingAccess() {
+      let u = userData();
+      return isActiveUser()
+        && (
+          u.role == 'admin'
+          || !isBillingBlockingEnabled()
+          || u.get('billingExempt', false) == true
+          || (u.get('accessValidUntil', null) != null && request.time <= u.accessValidUntil)
+          || (u.get('manualAccessOverrideUntil', null) != null && request.time <= u.manualAccessOverrideUntil)
+        );
+    }
+
     // ---------- Coleção users/{uid} ----------
 
     match /users/{uid} {
@@ -114,6 +131,9 @@ service cloud.firestore {
           && request.resource.data.role == 'aluno'
           && request.resource.data.active == true
           && request.resource.data.poloIds.size() == 0
+          && request.resource.data.get('billingExempt', false) == false
+          && request.resource.data.get('paymentStatus', 'pendente') == 'pendente'
+          && request.resource.data.get('manualAccessOverrideUntil', null) == null
         )
         || (
           isProfessor()
@@ -173,12 +193,38 @@ service cloud.firestore {
           && request.resource.data.poloIds.size() == 0
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'poloIds', 'active'])
         )
-        // Usuário pode atualizar apenas seu próprio nome e foto de perfil (não role, active ou poloIds)
+        // Professor concede/revoga bolsa ou registra baixa em dinheiro de aluno/monitor do seu polo (nunca em si mesmo)
+        || (
+          isProfessor()
+          && uid != request.auth.uid
+          && resource.data.role in ['aluno', 'monitor']
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.active == resource.data.active
+          && request.resource.data.poloIds == resource.data.poloIds
+          && (
+            resource.data.poloIds.hasAny(userData().poloIds)
+            || (
+              exists(/databases/$(database)/documents/students/$(uid))
+              && isAssignedToPolo(get(/databases/$(database)/documents/students/$(uid)).data.poloId)
+            )
+          )
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'paymentStatus',
+            'billingMode',
+            'billingExempt',
+            'scholarshipGrantedBy',
+            'scholarshipReason',
+            'accessValidUntil',
+            'updatedAt'
+          ])
+        )
+        // Usuário pode atualizar apenas seu próprio nome e foto de perfil (nunca role, active, poloIds ou billing)
         || (
           request.auth.uid == uid
           && request.resource.data.role == resource.data.role
           && request.resource.data.active == resource.data.active
           && request.resource.data.poloIds == resource.data.poloIds
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photoUrl', 'updatedAt'])
           && (
             request.resource.data.get('photoUrl', null) == null
             || (
@@ -235,6 +281,7 @@ service cloud.firestore {
       let attPath = /databases/$(database)/documents/attendances/$(studentId + '_' + newDate);
       return isOwnStudentDoc(studentId)
         && resource.data.status == 'ativo'
+        && hasOwnCheckInBillingAccess()
         && changed.hasOnly(['classesSinceLastBelt', 'totalClasses', 'lastCheckInDate', 'updatedAt'])
         && newDate is string
         && newDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
@@ -321,7 +368,7 @@ service cloud.firestore {
           )
         )
         || (
-          // Autocadastro do aluno: obrigatoriamente pendente de aprovação
+          // Autocadastro do aluno: obrigatoriamente pendente de aprovação e sem isenção/override
           isAluno()
           && studentId == request.auth.uid
           && request.resource.data.uid == request.auth.uid
@@ -329,6 +376,9 @@ service cloud.firestore {
           && request.resource.data.approvalStatus == 'pendente'
           && request.resource.data.classesSinceLastBelt == 0
           && request.resource.data.totalClasses == 0
+          && request.resource.data.get('billingExempt', false) == false
+          && request.resource.data.get('paymentStatus', 'pendente') == 'pendente'
+          && request.resource.data.get('manualAccessOverrideUntil', null) == null
         );
 
       allow update: if isAdmin()
@@ -437,6 +487,7 @@ service cloud.firestore {
       let studentPath = /databases/$(database)/documents/students/$(data.studentId);
       let qrPath = /databases/$(database)/documents/dailyQrCodes/$(data.poloId + '_' + data.date);
       return isAluno()
+        && hasOwnCheckInBillingAccess()
         && attendanceId == (data.studentId + '_' + data.date)
         && data.studentUid == request.auth.uid
         && data.date is string
@@ -497,9 +548,20 @@ service cloud.firestore {
           )
         );
 
-      allow create: if isAdmin()
-        || isStaffOfPolo(request.resource.data.poloId)
-        || validStudentQrAttendance(attendanceId);
+      allow create: if (
+          request.resource.data.studentUid != request.auth.uid
+          && (isAdmin() || isStaffOfPolo(request.resource.data.poloId))
+        )
+        || (
+          request.resource.data.studentUid == request.auth.uid
+          && hasOwnCheckInBillingAccess()
+          && (
+            hasRole('admin')
+            || isDeveloper()
+            || isStaffOfPolo(request.resource.data.poloId)
+            || validStudentQrAttendance(attendanceId)
+          )
+        );
 
       allow update: if isAdmin()
         || (
@@ -514,8 +576,32 @@ service cloud.firestore {
 
     // ---------- Coleção payments/{paymentId} ----------
 
+    function isMpPaidInvoice(payData) {
+      return payData.status == 'pago'
+        && (
+          payData.get('source', '') in ['mercadopago_recorrente', 'mercadopago_pix']
+          || payData.get('mpPaymentId', null) != null
+        );
+    }
+
+    function isValidProfessorCashPaymentWrite() {
+      let data = request.resource.data;
+      return isProfessor()
+        && isAssignedToPolo(data.poloId)
+        && data.get('payerUid', '') != request.auth.uid
+        && data.get('studentUid', '') != request.auth.uid
+        && data.get('payerRole', 'aluno') in ['aluno', 'monitor']
+        && (
+          data.status != 'pago'
+          || (
+            data.method == 'dinheiro'
+            && data.get('cashSettlementStatus', 'pendente_repasse') == 'pendente_repasse'
+          )
+        );
+    }
+
     match /payments/{paymentId} {
-      // Monitor NÃO lê nem altera pagamentos
+      // Monitor NÃO lê nem altera pagamentos de terceiros (lê apenas os próprios)
       allow get: if isAdmin()
         || (resource != null && (
           (isProfessor() && isAssignedToPolo(resource.data.poloId))
@@ -524,6 +610,8 @@ service cloud.firestore {
             && (
               resource.data.studentUid == request.auth.uid
               || resource.data.studentId == request.auth.uid
+              || resource.data.get('payerUid', null) == request.auth.uid
+              || resource.data.get('payerKey', null) == request.auth.uid
             )
           )
         ));
@@ -535,21 +623,78 @@ service cloud.firestore {
           && (
             resource.data.studentUid == request.auth.uid
             || resource.data.studentId == request.auth.uid
+            || resource.data.get('payerUid', null) == request.auth.uid
+            || resource.data.get('payerKey', null) == request.auth.uid
           )
         );
 
       allow create: if isAdmin()
-        || (isProfessor() && isAssignedToPolo(request.resource.data.poloId));
+        || isValidProfessorCashPaymentWrite();
 
       allow update: if isAdmin()
         || (
-          isProfessor()
-          && isAssignedToPolo(resource.data.poloId)
-          && isAssignedToPolo(request.resource.data.poloId)
+          isAssignedToPolo(resource.data.poloId)
+          && !isMpPaidInvoice(resource.data)
+          && isValidProfessorCashPaymentWrite()
         );
 
-      allow delete: if isAdmin()
-        || (isProfessor() && isAssignedToPolo(resource.data.poloId));
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Coleção billingSettings/{settingId} ----------
+
+    match /billingSettings/{settingId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- Coleção plans/{planId} ----------
+
+    match /plans/{planId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- Coleção subscriptions/{subId} ----------
+
+    match /subscriptions/{subId} {
+      allow get: if isAdmin()
+        || (isActiveUser() && (
+          subId == request.auth.uid
+          || (resource != null && resource.data.get('payerUid', null) == request.auth.uid)
+        ))
+        || (isProfessor() && resource != null && isAssignedToPolo(resource.data.poloId));
+
+      allow list: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(resource.data.poloId))
+        || (isActiveUser() && resource.data.get('payerUid', null) == request.auth.uid);
+
+      allow create, update: if isAdmin()
+        || (
+          isProfessor()
+          && resource != null
+          && isAssignedToPolo(resource.data.poloId)
+          && resource.data.get('payerUid', '') != request.auth.uid
+          && resource.data.get('payerRole', 'aluno') in ['aluno', 'monitor']
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Coleção webhookEvents/{eventId} ----------
+
+    match /webhookEvents/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ---------- Coleção auditLogs/{logId} ----------
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        || (isProfessor() && request.resource.data.actorUid == request.auth.uid);
+      allow update, delete: if false;
     }
 
     // ---------- Coleção classSchedules/{scheduleId} ----------
@@ -579,6 +724,7 @@ service cloud.firestore {
       let schedulePath = /databases/$(database)/documents/classSchedules/$(data.scheduleId);
       let attPath = /databases/$(database)/documents/attendances/$(data.studentId + '_' + data.date);
       return isAluno()
+        && hasOwnCheckInBillingAccess()
         && requestId == (data.studentId + '_' + data.date)
         && data.studentUid == request.auth.uid
         && data.status == 'pendente'

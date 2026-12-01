@@ -17,6 +17,7 @@ import {
   type QueryConstraint,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { evaluateMemberCheckInAccess } from '../lib/billing';
 import { getEndOfTodayDate, getTodayDateString } from '../lib/dates';
 import { db } from '../lib/firebase';
 import { formatScheduleTimeRange, getScheduleWindowInfo } from '../lib/schedules';
@@ -24,6 +25,7 @@ import { parseQrPayload } from '../schemas/qr';
 import type {
   Attendance,
   AttendanceMethod,
+  BillingSettings,
   CheckInRequest,
   CheckInRequestStatus,
   ClassSchedule,
@@ -31,6 +33,7 @@ import type {
   Student,
   UserProfile,
 } from '../types/models';
+import { getBillingSettings } from './billing';
 
 function getDb() {
   if (!db) throw new Error('Firebase Firestore não inicializado.');
@@ -200,12 +203,24 @@ export async function performQrCheckIn(params: {
   student: Student;
   userUid: string;
   rawQrText: string;
+  userProfile?: UserProfile | null;
+  billingSettings?: BillingSettings | null;
 }): Promise<{ date: string }> {
   const firestore = getDb();
   const { student, userUid, rawQrText } = params;
 
   if (student.status !== 'ativo') {
     throw new Error('Sua matrícula não está ativa. Procure seu professor.');
+  }
+
+  const settings = params.billingSettings ?? (await getBillingSettings().catch(() => null));
+  const accessCheck = evaluateMemberCheckInAccess({
+    userProfile: params.userProfile,
+    studentProfile: student,
+    billingSettings: settings,
+  });
+  if (!accessCheck.allowed) {
+    throw new Error(accessCheck.message);
   }
 
   const parsed = parseQrPayload(rawQrText);
@@ -271,12 +286,24 @@ export async function submitStudentCheckInRequest(params: {
   student: Student;
   userUid: string;
   schedule: ClassSchedule;
+  userProfile?: UserProfile | null;
+  billingSettings?: BillingSettings | null;
 }): Promise<CheckInRequest> {
   const firestore = getDb();
   const { student, userUid, schedule } = params;
 
   if (student.status !== 'ativo') {
     throw new Error('Sua matrícula não está ativa. Procure seu professor.');
+  }
+
+  const settings = params.billingSettings ?? (await getBillingSettings().catch(() => null));
+  const accessCheck = evaluateMemberCheckInAccess({
+    userProfile: params.userProfile,
+    studentProfile: student,
+    billingSettings: settings,
+  });
+  if (!accessCheck.allowed) {
+    throw new Error(accessCheck.message);
   }
 
   if (!schedule.active || schedule.poloId !== student.poloId) {
@@ -489,12 +516,23 @@ export async function performStaffSelfCheckIn(params: {
   poloId: string;
   schedule?: ClassSchedule | null;
   linkedStudent?: Student | null;
+  billingSettings?: BillingSettings | null;
 }): Promise<{ attendanceId: string; date: string; updatedStudent: boolean }> {
   const firestore = getDb();
   const { user, poloId, schedule, linkedStudent } = params;
 
   if (!poloId) {
     throw new Error('Selecione um polo para registrar seu treino.');
+  }
+
+  const settings = params.billingSettings ?? (await getBillingSettings().catch(() => null));
+  const accessCheck = evaluateMemberCheckInAccess({
+    userProfile: user,
+    studentProfile: linkedStudent,
+    billingSettings: settings,
+  });
+  if (!accessCheck.allowed) {
+    throw new Error(accessCheck.message);
   }
 
   const today = getTodayDateString();
@@ -552,9 +590,20 @@ export async function performStaffQrCheckIn(params: {
   user: UserProfile;
   rawQrText: string;
   linkedStudent?: Student | null;
+  billingSettings?: BillingSettings | null;
 }): Promise<{ attendanceId: string; date: string; poloId: string; updatedStudent: boolean }> {
   const firestore = getDb();
   const { user, rawQrText, linkedStudent } = params;
+
+  const settings = params.billingSettings ?? (await getBillingSettings().catch(() => null));
+  const accessCheck = evaluateMemberCheckInAccess({
+    userProfile: user,
+    studentProfile: linkedStudent,
+    billingSettings: settings,
+  });
+  if (!accessCheck.allowed) {
+    throw new Error(accessCheck.message);
+  }
 
   const parsed = parseQrPayload(rawQrText);
   if (!parsed) {

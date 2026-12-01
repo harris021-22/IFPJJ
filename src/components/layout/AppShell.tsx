@@ -16,6 +16,7 @@ import {
   UserCheck,
   UserCircle,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { BRAND } from '../../config/brand';
@@ -28,53 +29,60 @@ import { InstallPwaBanner } from './InstallPwaBanner';
 interface NavItem {
   to: string;
   label: string;
+  shortLabel?: string;
   icon: typeof LayoutDashboard;
 }
 
 function getNavItems(role: UserRole): NavItem[] {
   if (role === 'developer' || role === 'admin') {
     return [
-      { to: '/admin', label: 'Painel Central', icon: LayoutDashboard },
+      { to: '/admin', label: 'Painel Central', shortLabel: 'Painel', icon: LayoutDashboard },
       { to: '/admin/polos', label: 'Polos', icon: Building2 },
-      { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
-      { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+      { to: '/professor/qrcode', label: 'Presença & QR', shortLabel: 'Presença', icon: QrCode },
+      { to: '/equipe/checkin', label: 'Meu Check-in', shortLabel: 'Check-in', icon: CheckCircle2 },
       { to: '/professor/horarios', label: 'Horários', icon: CalendarClock },
       { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
-      { to: '/admin/professores', label: 'Usuários & Cargos', icon: ShieldCheck },
-      { to: '/admin/alunos', label: 'Todos os Alunos', icon: Users },
+      { to: '/admin/professores', label: 'Usuários & Cargos', shortLabel: 'Usuários', icon: ShieldCheck },
+      { to: '/admin/alunos', label: 'Todos os Alunos', shortLabel: 'Alunos', icon: Users },
       { to: '/admin/analise', label: 'Análise', icon: BarChart3 },
       { to: '/admin/financeiro', label: 'Financeiro', icon: CreditCard },
-      { to: '/perfil', label: 'Meu Perfil', icon: UserCircle },
+      ...(role === 'developer'
+        ? [{ to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet }]
+        : []),
+      { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
     ];
   }
 
   if (role === 'professor') {
     return [
-      { to: '/professor', label: 'Alunos do Polo', icon: Users },
-      { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
-      { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+      { to: '/professor', label: 'Alunos do Polo', shortLabel: 'Alunos', icon: Users },
+      { to: '/professor/qrcode', label: 'Presença & QR', shortLabel: 'Presença', icon: QrCode },
+      { to: '/equipe/checkin', label: 'Meu Check-in', shortLabel: 'Check-in', icon: CheckCircle2 },
       { to: '/professor/horarios', label: 'Horários', icon: CalendarClock },
       { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
       { to: '/professor/monitores', label: 'Monitores', icon: ShieldCheck },
       { to: '/professor/financeiro', label: 'Financeiro', icon: CreditCard },
-      { to: '/perfil', label: 'Meu Perfil', icon: UserCircle },
+      { to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet },
+      { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
     ];
   }
 
   if (role === 'monitor') {
     return [
-      { to: '/professor', label: 'Alunos do Polo', icon: Users },
-      { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
-      { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
-      { to: '/perfil', label: 'Meu Perfil', icon: UserCircle },
+      { to: '/professor', label: 'Alunos do Polo', shortLabel: 'Alunos', icon: Users },
+      { to: '/professor/qrcode', label: 'Presença & QR', shortLabel: 'Presença', icon: QrCode },
+      { to: '/equipe/checkin', label: 'Meu Check-in', shortLabel: 'Check-in', icon: CheckCircle2 },
+      { to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet },
+      { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
     ];
   }
 
   return [
     { to: '/aluno', label: 'Início', icon: Award },
     { to: '/aluno/checkin', label: 'Check-in', icon: QrCode },
+    { to: '/minha-mensalidade', label: 'Mensalidade', icon: Wallet },
     { to: '/aluno/historico', label: 'Histórico', icon: History },
-    { to: '/aluno/perfil', label: 'Meu Perfil', icon: UserCircle },
+    { to: '/aluno/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
   ];
 }
 
@@ -322,7 +330,9 @@ export function AppShell({
               }
             >
               <Icon className="h-5 w-5" />
-              <span className="max-w-[74px] truncate">{item.label.split(' ')[0]}</span>
+              <span className="max-w-[74px] truncate">
+                {item.shortLabel ?? item.label.split(' ')[0]}
+              </span>
             </NavLink>
           );
         })}

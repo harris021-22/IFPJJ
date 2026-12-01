@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { evaluateMemberCheckInAccess } from '../../lib/billing';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import {
   formatDaysOfWeek,
@@ -24,9 +25,11 @@ import {
   submitStudentCheckInRequest,
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
+import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { subscribeClassSchedulesByPolo } from '../../services/schedules';
-import type { CheckInRequest, ClassSchedule } from '../../types/models';
+import type { BillingSettings, CheckInRequest, ClassSchedule } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { QrScanner } from '../../components/qr/QrScanner';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { useToast } from '../../components/ui/Toast';
@@ -40,11 +43,12 @@ type ScanState =
   | { status: 'error'; message: string };
 
 export function StudentCheckInPage() {
-  const { user, studentProfile, refreshStudentProfile } = useAuth();
+  const { user, userProfile, studentProfile, refreshStudentProfile } = useAuth();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<CheckInTab>('aula');
   const [scanState, setScanState] = useState<ScanState>({ status: 'scanning' });
+  const [billingSettings, setBillingSettings] = useState<BillingSettings>(DEFAULT_BILLING_SETTINGS);
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [todayRequest, setTodayRequest] = useState<CheckInRequest | null>(null);
@@ -100,11 +104,25 @@ export function StudentCheckInPage() {
       },
     );
 
+    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
+
     return () => {
       unsubSchedules();
       unsubRequest();
+      unsubBilling();
     };
   }, [studentProfile?.id, studentProfile?.poloId, studentProfile?.lastCheckInDate, today, refreshStudentProfile]);
+
+  const accessEval = useMemo(
+    () =>
+      evaluateMemberCheckInAccess({
+        userProfile,
+        studentProfile,
+        billingSettings,
+        now,
+      }),
+    [userProfile, studentProfile, billingSettings, now],
+  );
 
   const todaySchedules = useMemo(() => getTodaySchedules(schedules, now), [schedules, now]);
   const todayWeekdayName = WEEKDAYS.find((w) => w.value === now.getDay())?.full ?? '';
@@ -117,6 +135,8 @@ export function StudentCheckInPage() {
         student: studentProfile,
         userUid: user.uid,
         schedule,
+        userProfile,
+        billingSettings,
       });
       showToast('Check-in enviado para aprovação do professor!', 'success');
     } catch (err: unknown) {
@@ -137,6 +157,8 @@ export function StudentCheckInPage() {
           student: studentProfile,
           userUid: user.uid,
           rawQrText,
+          userProfile,
+          billingSettings,
         });
         await refreshStudentProfile();
         setScanState({ status: 'success', date: result.date });
@@ -148,7 +170,7 @@ export function StudentCheckInPage() {
         setScanState({ status: 'error', message });
       }
     },
-    [user, studentProfile, refreshStudentProfile],
+    [user, userProfile, studentProfile, billingSettings, refreshStudentProfile],
   );
 
   if (!studentProfile) return null;
@@ -168,7 +190,15 @@ export function StudentCheckInPage() {
       }
     >
       <div className="mx-auto max-w-xl space-y-5">
-        {alreadyCheckedIn && scanState.status !== 'success' ? (
+        {!accessEval.allowed ? (
+          <CheckInAccessBanner evaluation={accessEval} />
+        ) : null}
+
+        {accessEval.allowed && accessEval.inGracePeriod ? (
+          <CheckInAccessBanner evaluation={accessEval} compact />
+        ) : null}
+
+        {!accessEval.allowed ? null : alreadyCheckedIn && scanState.status !== 'success' ? (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
             <h2 className="mt-3 text-lg font-extrabold text-emerald-900">

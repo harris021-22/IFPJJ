@@ -26,7 +26,7 @@ export const studentSchema = z.object({
   currentBelt: beltEnum,
   stripes: z.number().int().min(0, 'Mínimo 0 graus.').max(4, 'Máximo 4 graus.'),
   currentBeltDate: z.string().regex(dateRegex, 'Informe a data da graduação atual.'),
-  paymentStatus: z.enum(['pago', 'pendente', 'atrasado']),
+  paymentStatus: z.enum(['pago', 'pendente', 'atrasado', 'bolsista']),
   dueDay: z.number().int().min(1, 'Dia mínimo 1.').max(28, 'Use um dia entre 1 e 28.'),
   enrolledAt: z.string().regex(dateRegex, 'Data de matrícula inválida.'),
 });

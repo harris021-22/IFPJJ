@@ -7,12 +7,15 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { BILLING_DUE_DAY, computeInitialAccessOnEnrollment } from '../lib/billing';
 import { getTodayDateString } from '../lib/dates';
 import { db, tryCallDeleteUserPermanently } from '../lib/firebase';
+import { tryCancelActiveMpSubscription } from './billing';
 import type {
   BeltPromotionValues,
   StudentFormValues,
@@ -22,6 +25,7 @@ import type {
   ApprovalStatus,
   BeltColor,
   BeltHistoryEntry,
+  BillingMode,
   PaymentStatus,
   Student,
   StudentStatus,
@@ -52,7 +56,18 @@ export function mapStudent(id: string, data: Record<string, unknown>): Student {
     totalClasses: Number(data.totalClasses ?? 0),
     lastCheckInDate: (data.lastCheckInDate as string | null) ?? null,
     paymentStatus: (data.paymentStatus as PaymentStatus) ?? 'pendente',
-    dueDay: Number(data.dueDay ?? 10),
+    dueDay: Number(data.dueDay ?? BILLING_DUE_DAY),
+    planId: (data.planId as string | null) ?? null,
+    planName: (data.planName as string | null) ?? null,
+    subscriptionId: (data.subscriptionId as string | null) ?? null,
+    billingMode: (data.billingMode as BillingMode | undefined) ?? undefined,
+    billingExempt:
+      data.billingExempt !== undefined ? Boolean(data.billingExempt) : undefined,
+    scholarshipGrantedBy: (data.scholarshipGrantedBy as string | null) ?? null,
+    scholarshipReason: (data.scholarshipReason as string | null) ?? null,
+    accessValidUntil: (data.accessValidUntil as Student['accessValidUntil']) ?? null,
+    manualAccessOverrideUntil:
+      (data.manualAccessOverrideUntil as Student['manualAccessOverrideUntil']) ?? null,
     enrolledAt: String(data.enrolledAt ?? ''),
     deactivatedAt: (data.deactivatedAt as string | null) ?? null,
     photoUrl: (data.photoUrl as string | null) ?? null,
@@ -147,6 +162,8 @@ export async function createStudentByStaff(
   const isActive = values.status === 'ativo';
   const approvalStatus: ApprovalStatus =
     values.status === 'pendente_aprovacao' ? 'pendente' : 'aprovado';
+  const initial = computeInitialAccessOnEnrollment(new Date());
+  const isBolsista = values.paymentStatus === 'bolsista';
 
   batch.set(studentRef, {
     uid: null,
@@ -166,7 +183,10 @@ export async function createStudentByStaff(
     totalClasses: 0,
     lastCheckInDate: null,
     paymentStatus: values.paymentStatus,
-    dueDay: values.dueDay,
+    dueDay: values.dueDay || BILLING_DUE_DAY,
+    billingMode: isBolsista ? 'bolsista' : 'mp_mensal_pix',
+    billingExempt: isBolsista,
+    accessValidUntil: isBolsista ? null : Timestamp.fromDate(initial.accessValidUntil),
     enrolledAt: values.enrolledAt,
     deactivatedAt: values.status === 'inativo' ? getTodayDateString() : null,
     createdAt: serverTimestamp(),
@@ -202,6 +222,7 @@ export async function submitStudentOnboarding(
   const historyRef = doc(collection(firestore, 'students', uid, 'beltHistory'));
   const batch = writeBatch(firestore);
 
+  const initial = computeInitialAccessOnEnrollment(new Date());
   const payload = {
     uid,
     fullName: values.fullName.trim(),
@@ -220,7 +241,10 @@ export async function submitStudentOnboarding(
     totalClasses: 0,
     lastCheckInDate: null,
     paymentStatus: 'pendente' as const,
-    dueDay: 10,
+    dueDay: BILLING_DUE_DAY,
+    billingMode: 'mp_mensal_pix' as const,
+    billingExempt: false,
+    accessValidUntil: Timestamp.fromDate(initial.accessValidUntil),
     enrolledAt: today,
     deactivatedAt: null,
     createdAt: serverTimestamp(),
@@ -252,6 +276,10 @@ export async function updateStudent(
   let deactivatedAt = previous.deactivatedAt ?? null;
   if (previous.status !== 'inativo' && values.status === 'inativo') {
     deactivatedAt = today;
+    const cancelTargetUid = previous.uid ?? previous.id;
+    if (cancelTargetUid) {
+      await tryCancelActiveMpSubscription(cancelTargetUid, 'Aluno marcado como inativo.');
+    }
   } else if (values.status === 'ativo') {
     deactivatedAt = null;
   }
@@ -366,14 +394,34 @@ export async function approveStudent(student: Student): Promise<void> {
   const firestore = getDb();
   const batch = writeBatch(firestore);
   const today = getTodayDateString();
+  const initial = computeInitialAccessOnEnrollment(new Date());
+  const accessTs = student.accessValidUntil ?? Timestamp.fromDate(initial.accessValidUntil);
 
   batch.update(doc(firestore, 'students', student.id), {
     status: 'ativo',
     approvalStatus: 'aprovado',
     enrolledAt: today,
+    dueDay: student.dueDay || BILLING_DUE_DAY,
+    billingMode: student.billingMode ?? 'mp_mensal_pix',
+    billingExempt: Boolean(student.billingExempt ?? false),
+    accessValidUntil: accessTs,
     deactivatedAt: null,
     updatedAt: serverTimestamp(),
   });
+
+  if (student.uid) {
+    const userRef = doc(firestore, 'users', student.uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      batch.update(userRef, {
+        dueDay: student.dueDay || BILLING_DUE_DAY,
+        billingMode: student.billingMode ?? 'mp_mensal_pix',
+        billingExempt: Boolean(student.billingExempt ?? false),
+        accessValidUntil: accessTs,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
 
   if (student.status !== 'ativo' && student.poloId) {
     const poloRef = doc(firestore, 'polos', student.poloId);

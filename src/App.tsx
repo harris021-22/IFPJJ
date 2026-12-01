@@ -10,6 +10,7 @@ import { AdminFinancePage } from './pages/admin/AdminFinancePage';
 import { AdminPolosPage } from './pages/admin/AdminPolosPage';
 import { AdminProfessorsPage } from './pages/admin/AdminProfessorsPage';
 import { AdminStudentsPage } from './pages/admin/AdminStudentsPage';
+import { MySubscriptionPage } from './pages/billing/MySubscriptionPage';
 import { FirebaseSetupPage } from './pages/auth/FirebaseSetupPage';
 import { LoginPage } from './pages/auth/LoginPage';
 import { OnboardingPage } from './pages/auth/OnboardingPage';
@@ -62,6 +63,17 @@ export function App() {
               }
             >
               <Route path="/perfil" element={<StudentProfilePage />} />
+            </Route>
+
+            {/* Mensalidade individual (todos os cargos pagantes: desenvolvedor, professor, monitor e aluno) */}
+            <Route
+              element={
+                <ProtectedRoute
+                  allowedRoles={['developer', 'professor', 'monitor', 'aluno']}
+                />
+              }
+            >
+              <Route path="/minha-mensalidade" element={<MySubscriptionPage />} />
             </Route>
 
             {/* Fluxo de pré-cadastro e aprovação de alunos */}
