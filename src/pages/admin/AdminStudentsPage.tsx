@@ -26,6 +26,7 @@ import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { PaymentStatusBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 export function AdminStudentsPage() {
@@ -373,14 +374,19 @@ export function AdminStudentsPage() {
                       className={missingPolo ? 'bg-amber-50/40 hover:bg-amber-50/80' : 'hover:bg-slate-50/70'}
                     >
                       <td className="px-5 py-3.5">
-                        <button
-                          type="button"
-                          onClick={() => setDetailStudent(s)}
-                          className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
-                        >
-                          {s.fullName}
-                        </button>
-                        <p className="text-xs text-slate-500">{s.phone || s.email}</p>
+                        <div className="flex items-center gap-3">
+                          <StudentAvatar name={s.fullName} photoUrl={s.photoUrl} size="md" />
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setDetailStudent(s)}
+                              className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
+                            >
+                              {s.fullName}
+                            </button>
+                            <p className="text-xs text-slate-500">{s.phone || s.email}</p>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
                         {missingPolo ? (

@@ -1,0 +1,368 @@
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { Camera, Ruler, Save, Scale, Trash2, UserCircle } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { compressAvatarImage } from '../../lib/avatar';
+import { formatDateBR } from '../../lib/dates';
+import {
+  studentSelfProfileSchema,
+  type StudentSelfProfileFormValues,
+} from '../../schemas/student';
+import { getStudentByUidOrEmail, updateStudentSelfProfile } from '../../services/students';
+import { updateUserPhoto } from '../../services/users';
+import type { Student } from '../../types/models';
+import { AppShell } from '../../components/layout/AppShell';
+import { BeltBadge } from '../../components/ui/BeltBadge';
+import { RoleBadge } from '../../components/ui/StatusBadge';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
+import { useToast } from '../../components/ui/Toast';
+
+export function StudentProfilePage() {
+  const { userProfile, studentProfile, refreshStudentProfile } = useAuth();
+  const { showToast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [linkedStudent, setLinkedStudent] = useState<Student | null>(studentProfile);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(
+    studentProfile?.photoUrl ?? userProfile?.photoUrl ?? null,
+  );
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [savingStaffPhoto, setSavingStaffPhoto] = useState(false);
+
+  const activeStudent = studentProfile ?? linkedStudent;
+
+  // Para monitor/professor/admin que também possua cadastro de aluno, tenta vincular para sincronizar foto/medidas
+  useEffect(() => {
+    if (!userProfile) return;
+    if (studentProfile) {
+      setLinkedStudent(studentProfile);
+      return;
+    }
+    let active = true;
+    getStudentByUidOrEmail(userProfile.uid, userProfile.email)
+      .then((found) => {
+        if (active) setLinkedStudent(found);
+      })
+      .catch(() => {
+        if (active) setLinkedStudent(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [userProfile?.uid, userProfile?.email, studentProfile]);
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    formState: { errors, isSubmitting },
+  } = useForm<StudentSelfProfileFormValues>({
+    resolver: zodResolver(studentSelfProfileSchema),
+    defaultValues: {
+      weightKg:
+        activeStudent?.weightKg !== null && activeStudent?.weightKg !== undefined
+          ? String(activeStudent.weightKg)
+          : '',
+      heightCm:
+        activeStudent?.heightCm !== null && activeStudent?.heightCm !== undefined
+          ? String(activeStudent.heightCm)
+          : '',
+    },
+  });
+
+  useEffect(() => {
+    const resolvedPhoto = activeStudent?.photoUrl ?? userProfile?.photoUrl ?? null;
+    setPhotoUrl(resolvedPhoto);
+    if (activeStudent) {
+      reset({
+        weightKg:
+          activeStudent.weightKg !== null && activeStudent.weightKg !== undefined
+            ? String(activeStudent.weightKg)
+            : '',
+        heightCm:
+          activeStudent.heightCm !== null && activeStudent.heightCm !== undefined
+            ? String(activeStudent.heightCm)
+            : '',
+      });
+    }
+  }, [
+    userProfile?.uid,
+    userProfile?.photoUrl,
+    activeStudent?.id,
+    activeStudent?.photoUrl,
+    activeStudent?.weightKg,
+    activeStudent?.heightCm,
+    reset,
+  ]);
+
+  if (!userProfile) return null;
+
+  const displayName = activeStudent?.fullName || userProfile.name;
+
+  const watchedWeight = Number(watch('weightKg').replace(',', '.'));
+  const watchedHeight = Number(watch('heightCm').replace(',', '.'));
+  const bmi =
+    Number.isFinite(watchedWeight) &&
+    Number.isFinite(watchedHeight) &&
+    watchedWeight > 0 &&
+    watchedHeight > 0
+      ? watchedWeight / Math.pow(watchedHeight / 100, 2)
+      : null;
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setProcessingPhoto(true);
+    try {
+      const compressed = await compressAvatarImage(file);
+      setPhotoUrl(compressed);
+      showToast('Foto carregada! Clique em "Salvar" para confirmar.', 'info');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao processar a imagem.';
+      showToast(msg, 'error');
+    } finally {
+      setProcessingPhoto(false);
+    }
+  };
+
+  const handleSaveStudentAndUser = async (values: StudentSelfProfileFormValues) => {
+    const weightNumber = values.weightKg.trim()
+      ? Number(Number(values.weightKg.replace(',', '.')).toFixed(1))
+      : null;
+    const heightNumber = values.heightCm.trim()
+      ? Math.round(Number(values.heightCm.replace(',', '.')))
+      : null;
+
+    try {
+      await updateUserPhoto(userProfile.uid, photoUrl);
+      if (activeStudent) {
+        await updateStudentSelfProfile(activeStudent.id, {
+          photoUrl,
+          weightKg: weightNumber,
+          heightCm: heightNumber,
+        });
+        if (studentProfile) {
+          await refreshStudentProfile();
+        } else {
+          setLinkedStudent((prev) =>
+            prev
+              ? { ...prev, photoUrl, weightKg: weightNumber, heightCm: heightNumber }
+              : prev,
+          );
+        }
+      }
+      showToast('Perfil atualizado com sucesso!', 'success');
+    } catch {
+      showToast('Erro ao salvar seu perfil. Tente novamente.', 'error');
+    }
+  };
+
+  const handleSaveStaffPhotoOnly = async () => {
+    setSavingStaffPhoto(true);
+    try {
+      await updateUserPhoto(userProfile.uid, photoUrl);
+      showToast('Foto de perfil atualizada com sucesso!', 'success');
+    } catch {
+      showToast('Erro ao salvar foto de perfil. Tente novamente.', 'error');
+    } finally {
+      setSavingStaffPhoto(false);
+    }
+  };
+
+  const photoSection = (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
+      <div className="flex flex-col items-center gap-5 sm:flex-row">
+        <StudentAvatar name={displayName} photoUrl={photoUrl} size="xl" />
+
+        <div className="flex-1 text-center sm:text-left">
+          <h2 className="text-base font-bold text-slate-900">Foto de Perfil</h2>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+            Sua foto aparece no menu e nas listas do sistema para facilitar a identificação pela
+            equipe e pelos alunos.
+          </p>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          <div className="mt-4 flex flex-wrap justify-center gap-2.5 sm:justify-start">
+            <button
+              type="button"
+              disabled={processingPhoto}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
+            >
+              <Camera className="h-4 w-4" />
+              {processingPhoto
+                ? 'Processando foto...'
+                : photoUrl
+                  ? 'Trocar Foto'
+                  : 'Escolher Foto'}
+            </button>
+
+            {photoUrl ? (
+              <button
+                type="button"
+                disabled={processingPhoto}
+                onClick={() => setPhotoUrl(null)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60"
+              >
+                <Trash2 className="h-4 w-4" />
+                Remover Foto
+              </button>
+            ) : null}
+
+            {!activeStudent ? (
+              <button
+                type="button"
+                disabled={savingStaffPhoto || processingPhoto}
+                onClick={handleSaveStaffPhotoOnly}
+                className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#9B1C1C] disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" />
+                {savingStaffPhoto ? 'Salvando...' : 'Salvar Foto'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+
+  return (
+    <AppShell
+      title="Meu Perfil"
+      subtitle={
+        activeStudent
+          ? 'Foto de identificação, peso e altura'
+          : 'Gerencie sua foto de perfil e visualize os dados da sua conta'
+      }
+    >
+      <div className="mx-auto max-w-2xl space-y-5">
+        {activeStudent ? (
+          <form onSubmit={handleSubmit(handleSaveStudentAndUser)} className="space-y-5">
+            {photoSection}
+
+            {/* Peso e Altura */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
+              <div className="mb-4 flex items-center gap-2">
+                <UserCircle className="h-5 w-5 text-[#C81E1E]" />
+                <h2 className="text-base font-bold text-slate-900">Medidas Corporais</h2>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="weightKg"
+                    className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <Scale className="h-3.5 w-3.5 text-slate-500" />
+                    Peso (kg)
+                  </label>
+                  <input
+                    id="weightKg"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex.: 75.5"
+                    {...register('weightKg')}
+                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+                  />
+                  {errors.weightKg ? (
+                    <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                      {errors.weightKg.message}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="heightCm"
+                    className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                  >
+                    <Ruler className="h-3.5 w-3.5 text-slate-500" />
+                    Altura (cm)
+                  </label>
+                  <input
+                    id="heightCm"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Ex.: 175"
+                    {...register('heightCm')}
+                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+                  />
+                  {errors.heightCm ? (
+                    <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                      {errors.heightCm.message}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              {bmi !== null && Number.isFinite(bmi) ? (
+                <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                  IMC estimado:{' '}
+                  <strong className="tabular-nums text-slate-900">{bmi.toFixed(1)}</strong>{' '}
+                  (informativo para acompanhamento de categoria de peso).
+                </div>
+              ) : null}
+
+              <div className="mt-5 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isSubmitting || processingPhoto}
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#9B1C1C] disabled:opacity-60 sm:w-auto"
+                >
+                  <Save className="h-4 w-4" />
+                  {isSubmitting ? 'Salvando...' : 'Salvar Perfil'}
+                </button>
+              </div>
+            </section>
+          </form>
+        ) : (
+          photoSection
+        )}
+
+        {/* Resumo somente leitura */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900">
+              {activeStudent ? 'Dados da Matrícula' : 'Dados da Conta'}
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <RoleBadge role={userProfile.role} />
+              {activeStudent ? (
+                <BeltBadge belt={activeStudent.currentBelt} stripes={activeStudent.stripes} compact />
+              ) : null}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 text-xs text-slate-600 sm:grid-cols-2">
+            <p>
+              <strong>Nome:</strong> {displayName}
+            </p>
+            <p className="truncate">
+              <strong>E-mail:</strong> {userProfile.email}
+            </p>
+            {activeStudent ? (
+              <>
+                <p>
+                  <strong>Telefone:</strong> {activeStudent.phone}
+                </p>
+                <p>
+                  <strong>Matriculado em:</strong> {formatDateBR(activeStudent.enrolledAt)}
+                </p>
+              </>
+            ) : null}
+          </div>
+        </section>
+      </div>
+    </AppShell>
+  );
+}

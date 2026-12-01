@@ -25,6 +25,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { RoleBadge } from '../../components/ui/StatusBadge';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 type StaffFilter = 'todos' | 'professor' | 'monitor' | 'gestao';
@@ -502,8 +503,17 @@ export function AdminProfessorsPage() {
                   return (
                     <tr key={member.uid} className="hover:bg-slate-50/70">
                       <td className="px-5 py-3.5">
-                        <p className="font-bold text-slate-900">{member.name}</p>
-                        <p className="text-xs text-slate-500">{member.email}</p>
+                        <div className="flex items-center gap-3">
+                          <StudentAvatar
+                            name={member.name}
+                            photoUrl={member.photoUrl}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900">{member.name}</p>
+                            <p className="text-xs text-slate-500">{member.email}</p>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
                         <RoleBadge role={member.role} />

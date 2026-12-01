@@ -36,6 +36,7 @@ import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { PaymentStatusBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 type QuickFilter = 'todos' | 'ativos' | 'inativos' | 'pagos' | 'nao_pagos' | 'sem_polo';
@@ -433,20 +434,29 @@ export function ProfessorDashboardPage() {
                           }
                         >
                           <td className="px-5 py-3.5">
-                            <button
-                              type="button"
-                              onClick={() => setDetailStudent(s)}
-                              className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
-                            >
-                              {s.fullName}
-                            </button>
-                            <p className="text-xs text-slate-500">{s.phone || s.email}</p>
-                            {missingPolo ? (
-                              <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                                <AlertTriangle className="h-3 w-3" />
-                                Atenção: Sem polo
-                              </span>
-                            ) : null}
+                            <div className="flex items-center gap-3">
+                              <StudentAvatar
+                                name={s.fullName}
+                                photoUrl={s.photoUrl}
+                                size="md"
+                              />
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailStudent(s)}
+                                  className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
+                                >
+                                  {s.fullName}
+                                </button>
+                                <p className="text-xs text-slate-500">{s.phone || s.email}</p>
+                                {missingPolo ? (
+                                  <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    Atenção: Sem polo
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
                           </td>
                           <td className="px-4 py-3.5">
                             <BeltBadge belt={s.currentBelt} stripes={s.stripes} compact />

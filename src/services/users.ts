@@ -33,6 +33,7 @@ export function mapUserProfile(uid: string, data: Record<string, unknown>): User
     role: (data.role as UserRole) ?? 'aluno',
     poloIds: Array.isArray(data.poloIds) ? (data.poloIds as string[]) : [],
     active: Boolean(data.active ?? true),
+    photoUrl: (data.photoUrl as string | null) ?? null,
     createdAt: (data.createdAt as UserProfile['createdAt']) ?? null,
   };
 }
@@ -42,6 +43,14 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const snap = await getDoc(doc(firestore, 'users', uid));
   if (!snap.exists()) return null;
   return mapUserProfile(snap.id, snap.data());
+}
+
+export async function updateUserPhoto(uid: string, photoUrl: string | null): Promise<void> {
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'users', uid), {
+    photoUrl,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function ensureStudentUserProfile(params: {

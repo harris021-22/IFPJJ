@@ -14,6 +14,7 @@ import { AppShell } from '../../components/layout/AppShell';
 import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 export function ProfessorApprovalsPage() {
@@ -139,15 +140,18 @@ export function ProfessorApprovalsPage() {
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">{s.fullName}</h2>
-                    <p className="text-xs text-slate-500">{s.email}</p>
-                    {isGlobalManager ? (
-                      <span className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                        <Building2 className="h-3 w-3 text-[#C81E1E]" />
-                        {poloNameMap.get(s.poloId) ?? (s.poloId || 'Sem polo')}
-                      </span>
-                    ) : null}
+                  <div className="flex min-w-0 items-start gap-3">
+                    <StudentAvatar name={s.fullName} photoUrl={s.photoUrl} size="md" />
+                    <div className="min-w-0">
+                      <h2 className="truncate text-base font-bold text-slate-900">{s.fullName}</h2>
+                      <p className="truncate text-xs text-slate-500">{s.email}</p>
+                      {isGlobalManager ? (
+                        <span className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                          <Building2 className="h-3 w-3 text-[#C81E1E]" />
+                          {poloNameMap.get(s.poloId) ?? (s.poloId || 'Sem polo')}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <BeltBadge belt={s.currentBelt} stripes={s.stripes} compact />
                 </div>

@@ -14,6 +14,7 @@ import {
   QrCode,
   ShieldCheck,
   UserCheck,
+  UserCircle,
   Users,
   X,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ import { BRAND } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Polo, UserRole } from '../../types/models';
 import { RoleBadge } from '../ui/StatusBadge';
+import { StudentAvatar } from '../ui/StudentAvatar';
 import { InstallPwaBanner } from './InstallPwaBanner';
 
 interface NavItem {
@@ -42,6 +44,7 @@ function getNavItems(role: UserRole): NavItem[] {
       { to: '/admin/alunos', label: 'Todos os Alunos', icon: Users },
       { to: '/admin/analise', label: 'Análise', icon: BarChart3 },
       { to: '/admin/financeiro', label: 'Financeiro', icon: CreditCard },
+      { to: '/perfil', label: 'Meu Perfil', icon: UserCircle },
     ];
   }
 
@@ -54,6 +57,7 @@ function getNavItems(role: UserRole): NavItem[] {
       { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
       { to: '/professor/monitores', label: 'Monitores', icon: ShieldCheck },
       { to: '/professor/financeiro', label: 'Financeiro', icon: CreditCard },
+      { to: '/perfil', label: 'Meu Perfil', icon: UserCircle },
     ];
   }
 
@@ -62,6 +66,7 @@ function getNavItems(role: UserRole): NavItem[] {
       { to: '/professor', label: 'Alunos do Polo', icon: Users },
       { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
       { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+      { to: '/perfil', label: 'Meu Perfil', icon: UserCircle },
     ];
   }
 
@@ -69,6 +74,7 @@ function getNavItems(role: UserRole): NavItem[] {
     { to: '/aluno', label: 'Início', icon: Award },
     { to: '/aluno/checkin', label: 'Check-in', icon: QrCode },
     { to: '/aluno/historico', label: 'Histórico', icon: History },
+    { to: '/aluno/perfil', label: 'Meu Perfil', icon: UserCircle },
   ];
 }
 
@@ -91,9 +97,10 @@ export function AppShell({
   actions,
   children,
 }: AppShellProps) {
-  const { userProfile, logout } = useAuth();
+  const { userProfile, studentProfile, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const currentAvatarUrl = studentProfile?.photoUrl ?? userProfile?.photoUrl ?? null;
 
   const navItems = useMemo(
     () => (userProfile ? getNavItems(userProfile.role) : []),
@@ -147,12 +154,15 @@ export function AppShell({
         </nav>
 
         <div className="border-t border-slate-800 p-4">
-          <div className="mb-3">
-            <p className="truncate text-sm font-semibold text-white">{userProfile.name}</p>
-            <p className="truncate text-xs text-slate-400">{userProfile.email}</p>
-            <div className="mt-2">
-              <RoleBadge role={userProfile.role} />
+          <div className="mb-3 flex items-center gap-3">
+            <StudentAvatar name={userProfile.name} photoUrl={currentAvatarUrl} size="md" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-white">{userProfile.name}</p>
+              <p className="truncate text-xs text-slate-400">{userProfile.email}</p>
             </div>
+          </div>
+          <div className="mb-3">
+            <RoleBadge role={userProfile.role} />
           </div>
           <button
             type="button"
@@ -236,8 +246,13 @@ export function AppShell({
               })}
             </nav>
             <div className="border-t border-slate-800 p-4">
-              <p className="truncate text-sm font-semibold text-white">{userProfile.name}</p>
-              <p className="mb-3 truncate text-xs text-slate-400">{userProfile.email}</p>
+              <div className="mb-3 flex items-center gap-3">
+                <StudentAvatar name={userProfile.name} photoUrl={currentAvatarUrl} size="md" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-white">{userProfile.name}</p>
+                  <p className="truncate text-xs text-slate-400">{userProfile.email}</p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={handleLogout}

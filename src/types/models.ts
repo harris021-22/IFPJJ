@@ -25,6 +25,7 @@ export interface UserProfile {
   role: UserRole;
   poloIds: string[];
   active: boolean;
+  photoUrl?: string | null;
   createdAt?: Timestamp | string | null;
 }
 
@@ -67,6 +68,9 @@ export interface Student {
   dueDay: number;
   enrolledAt: string;
   deactivatedAt?: string | null;
+  photoUrl?: string | null;
+  weightKg?: number | null;
+  heightCm?: number | null;
   createdAt?: Timestamp | string | null;
   updatedAt?: Timestamp | string | null;
 }

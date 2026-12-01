@@ -24,6 +24,7 @@ import { StaffCheckInPage } from './pages/professor/StaffCheckInPage';
 import { StudentCheckInPage } from './pages/student/StudentCheckInPage';
 import { StudentHistoryPage } from './pages/student/StudentHistoryPage';
 import { StudentHomePage } from './pages/student/StudentHomePage';
+import { StudentProfilePage } from './pages/student/StudentProfilePage';
 
 function RootRedirect() {
   const { isConfigured, loading, user, userProfile } = useAuth();
@@ -52,6 +53,17 @@ export function App() {
             <Route path="/setup" element={<FirebaseSetupPage />} />
             <Route path="/login" element={<LoginPage />} />
 
+            {/* Perfil próprio (todos os cargos: desenvolvedor, admin, professor, monitor e aluno) */}
+            <Route
+              element={
+                <ProtectedRoute
+                  allowedRoles={['developer', 'admin', 'professor', 'monitor', 'aluno']}
+                />
+              }
+            >
+              <Route path="/perfil" element={<StudentProfilePage />} />
+            </Route>
+
             {/* Fluxo de pré-cadastro e aprovação de alunos */}
             <Route element={<ProtectedRoute allowedRoles={['aluno']} />}>
               <Route path="/onboarding" element={<OnboardingPage />} />
@@ -59,6 +71,7 @@ export function App() {
               <Route path="/aluno" element={<StudentHomePage />} />
               <Route path="/aluno/checkin" element={<StudentCheckInPage />} />
               <Route path="/aluno/historico" element={<StudentHistoryPage />} />
+              <Route path="/aluno/perfil" element={<StudentProfilePage />} />
             </Route>
 
             {/* Painel Administrador & Desenvolvedor */}

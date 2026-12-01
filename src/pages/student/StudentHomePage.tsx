@@ -243,6 +243,12 @@ export function StudentHomePage() {
                   <span>Matriculado em {formatDateBR(studentProfile.enrolledAt)}</span>
                 </p>
               </div>
+              <Link
+                to="/aluno/perfil"
+                className="mt-3 inline-block text-xs font-bold text-[#C81E1E] hover:underline"
+              >
+                Atualizar foto, peso e altura
+              </Link>
             </div>
           </div>
         </div>

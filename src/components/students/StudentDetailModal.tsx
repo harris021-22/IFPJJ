@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Award, Calendar, CreditCard, Phone, ShieldAlert, Trash2, UserCheck } from 'lucide-react';
+import { Award, Calendar, CreditCard, Phone, Ruler, Scale, ShieldAlert, Trash2, UserCheck } from 'lucide-react';
 import { PAYMENT_METHOD_LABELS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { formatBRL } from '../../lib/currency';
@@ -11,6 +11,7 @@ import type { Attendance, BeltHistoryEntry, Payment, Polo, Student } from '../..
 import { BeltBadge, BeltVisualBar } from '../ui/BeltBadge';
 import { Modal } from '../ui/Modal';
 import { PaymentStatusBadge, StudentStatusBadge } from '../ui/StatusBadge';
+import { StudentAvatar } from '../ui/StudentAvatar';
 
 interface StudentDetailModalProps {
   open: boolean;
@@ -86,10 +87,13 @@ export function StudentDetailModal({
       <div className="space-y-5">
         {/* Status & Badges */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <StudentStatusBadge status={student.status} />
-            <PaymentStatusBadge status={student.paymentStatus} />
-            <BeltBadge belt={student.currentBelt} stripes={student.stripes} />
+          <div className="flex flex-wrap items-center gap-3">
+            <StudentAvatar name={student.fullName} photoUrl={student.photoUrl} size="lg" />
+            <div className="flex flex-wrap items-center gap-2">
+              <StudentStatusBadge status={student.status} />
+              <PaymentStatusBadge status={student.paymentStatus} />
+              <BeltBadge belt={student.currentBelt} stripes={student.stripes} />
+            </div>
           </div>
 
           {canManage ? (
@@ -185,6 +189,24 @@ export function StudentDetailModal({
           <div className="flex items-center gap-2 text-slate-700">
             <ShieldAlert className="h-4 w-4 text-slate-400" />
             <span>Emergência: {student.emergencyContact}</span>
+          </div>
+          <div className="flex items-center gap-2 text-slate-700">
+            <Scale className="h-4 w-4 text-slate-400" />
+            <span>
+              Peso:{' '}
+              {student.weightKg !== null && student.weightKg !== undefined
+                ? `${student.weightKg} kg`
+                : 'Não informado'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-slate-700">
+            <Ruler className="h-4 w-4 text-slate-400" />
+            <span>
+              Altura:{' '}
+              {student.heightCm !== null && student.heightCm !== undefined
+                ? `${student.heightCm} cm`
+                : 'Não informada'}
+            </span>
           </div>
         </div>
 

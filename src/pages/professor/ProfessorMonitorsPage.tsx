@@ -19,6 +19,7 @@ import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { CardSkeleton } from '../../components/ui/Skeleton';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 const monitorFormSchema = z.object({
@@ -233,8 +234,13 @@ export function ProfessorMonitorsPage() {
                 {monitors.map((m) => (
                   <tr key={m.uid}>
                     <td className="px-5 py-3.5">
-                      <p className="font-bold text-slate-900">{m.name}</p>
-                      <p className="text-xs text-slate-500">{m.email}</p>
+                      <div className="flex items-center gap-3">
+                        <StudentAvatar name={m.name} photoUrl={m.photoUrl} size="md" />
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900">{m.name}</p>
+                          <p className="text-xs text-slate-500">{m.email}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="px-4 py-3.5 text-xs text-slate-600">
                       Gerar QR Code diário e visualizar alunos do polo

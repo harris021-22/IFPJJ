@@ -52,6 +52,32 @@ export const beltPromotionSchema = z.object({
   notes: z.string().trim().max(240, 'Máximo 240 caracteres.').optional(),
 });
 
+export const studentSelfProfileSchema = z.object({
+  weightKg: z
+    .string()
+    .trim()
+    .refine(
+      (val) => {
+        if (!val) return true;
+        const num = Number(val.replace(',', '.'));
+        return Number.isFinite(num) && num >= 15 && num <= 300;
+      },
+      { message: 'Informe um peso entre 15 e 300 kg.' },
+    ),
+  heightCm: z
+    .string()
+    .trim()
+    .refine(
+      (val) => {
+        if (!val) return true;
+        const num = Number(val.replace(',', '.'));
+        return Number.isFinite(num) && num >= 80 && num <= 250;
+      },
+      { message: 'Informe uma altura entre 80 e 250 cm.' },
+    ),
+});
+
 export type StudentFormValues = z.infer<typeof studentSchema>;
 export type StudentOnboardingValues = z.infer<typeof studentOnboardingSchema>;
 export type BeltPromotionValues = z.infer<typeof beltPromotionSchema>;
+export type StudentSelfProfileFormValues = z.infer<typeof studentSelfProfileSchema>;

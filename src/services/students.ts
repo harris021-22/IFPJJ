@@ -55,6 +55,11 @@ export function mapStudent(id: string, data: Record<string, unknown>): Student {
     dueDay: Number(data.dueDay ?? 10),
     enrolledAt: String(data.enrolledAt ?? ''),
     deactivatedAt: (data.deactivatedAt as string | null) ?? null,
+    photoUrl: (data.photoUrl as string | null) ?? null,
+    weightKg:
+      data.weightKg !== undefined && data.weightKg !== null ? Number(data.weightKg) : null,
+    heightCm:
+      data.heightCm !== undefined && data.heightCm !== null ? Number(data.heightCm) : null,
     createdAt: (data.createdAt as Student['createdAt']) ?? null,
     updatedAt: (data.updatedAt as Student['updatedAt']) ?? null,
   };
@@ -338,6 +343,23 @@ export async function updateStudent(
   }
 
   await batch.commit();
+}
+
+export async function updateStudentSelfProfile(
+  studentId: string,
+  payload: {
+    photoUrl: string | null;
+    weightKg: number | null;
+    heightCm: number | null;
+  },
+): Promise<void> {
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'students', studentId), {
+    photoUrl: payload.photoUrl,
+    weightKg: payload.weightKg,
+    heightCm: payload.heightCm,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function approveStudent(student: Student): Promise<void> {
