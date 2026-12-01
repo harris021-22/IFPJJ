@@ -16,7 +16,7 @@ import { formatMonthBR, getCurrentMonthString } from '../../lib/dates';
 import { listPayments } from '../../services/payments';
 import { listPolos } from '../../services/polos';
 import { listAllStudents } from '../../services/students';
-import { listUsersByRole } from '../../services/users';
+import { isStaffOnlyRole, listUsersByRole } from '../../services/users';
 import type { Payment, Polo, Student, UserProfile } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { KpiGridSkeleton, CardSkeleton } from '../../components/ui/Skeleton';
@@ -41,8 +41,15 @@ export function AdminDashboardPage() {
     ])
       .then(([p, s, profs, pays]) => {
         if (!active) return;
+        const profUidSet = new Set(profs.map((prof) => prof.uid));
+        const onlyStudents = s.filter(
+          (item) =>
+            !isStaffOnlyRole(item.memberRole) &&
+            !profUidSet.has(item.id) &&
+            !(item.uid && profUidSet.has(item.uid)),
+        );
         setPolos(p);
-        setStudents(s);
+        setStudents(onlyStudents);
         setProfessors(profs);
         setPayments(pays);
       })

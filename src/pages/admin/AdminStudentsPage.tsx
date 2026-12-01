@@ -13,9 +13,10 @@ import {
   deleteStudent,
   listAllStudents,
   promoteStudentBelt,
+  restoreMemberProfileFromHistory,
   updateStudent,
 } from '../../services/students';
-import { listUsersByRole } from '../../services/users';
+import { isStaffOnlyRole, listAllUsers } from '../../services/users';
 import type { Polo, Student, UserProfile } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
@@ -36,7 +37,9 @@ export function AdminStudentsPage() {
   const [students, setStudents] = useState<Student[]>([]);
   const [polos, setPolos] = useState<Polo[]>([]);
   const [professors, setProfessors] = useState<UserProfile[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [restoringHistory, setRestoringHistory] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [poloFilter, setPoloFilter] = useState('all');
@@ -54,25 +57,31 @@ export function AdminStudentsPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [studentDocs, p, profs, admins, alunoUsers] = await Promise.all([
+      const [studentDocs, p, usersList] = await Promise.all([
         listAllStudents(),
         listPolos(),
-        listUsersByRole('professor'),
-        listUsersByRole('admin'),
-        listUsersByRole('aluno'),
+        listAllUsers(),
       ]);
+
+      const profs = usersList.filter((u) => u.role === 'professor');
+      const admins = usersList.filter((u) => u.role === 'admin');
+      const devs = usersList.filter((u) => u.role === 'developer');
+      const alunoUsers = usersList.filter((u) => u.role === 'aluno');
 
       const teachableUsers = [...profs, ...admins].sort((a, b) =>
         a.name.localeCompare(b.name, 'pt-BR'),
       );
-      const professorUidSet = new Set(teachableUsers.map((prof) => prof.uid));
-      const nonProfessorStudentDocs = studentDocs.filter(
-        (s) => !professorUidSet.has(s.id) && !(s.uid && professorUidSet.has(s.uid)),
+      const staffOnlyUidSet = new Set([...profs, ...admins, ...devs].map((u) => u.uid));
+      const nonStaffStudentDocs = studentDocs.filter(
+        (s) =>
+          !isStaffOnlyRole(s.memberRole) &&
+          !staffOnlyUidSet.has(s.id) &&
+          !(s.uid && staffOnlyUidSet.has(s.uid)),
       );
 
       // Inclui contas com role 'aluno' que ainda não possuem ficha em students (ex.: sem polo)
       const linkedUids = new Set<string>();
-      for (const s of nonProfessorStudentDocs) {
+      for (const s of nonStaffStudentDocs) {
         if (s.uid) linkedUids.add(s.uid);
         linkedUids.add(s.id);
       }
@@ -82,10 +91,11 @@ export function AdminStudentsPage() {
         .map((u) => ({
           id: u.uid,
           uid: u.uid,
+          memberRole: 'aluno',
           fullName: u.name,
           email: u.email,
           phone: '',
-          birthDate: '2000-01-01',
+          birthDate: '',
           emergencyContact: '',
           poloId: '',
           professorId: '',
@@ -103,13 +113,14 @@ export function AdminStudentsPage() {
           deactivatedAt: null,
         }));
 
-      const merged = [...nonProfessorStudentDocs, ...orphanAlunoStudents].sort((a, b) =>
+      const merged = [...nonStaffStudentDocs, ...orphanAlunoStudents].sort((a, b) =>
         a.fullName.localeCompare(b.fullName, 'pt-BR'),
       );
 
       setStudents(merged);
       setPolos(p);
       setProfessors(teachableUsers);
+      setAllUsers(usersList);
     } catch {
       showToast('Erro ao carregar alunos da rede.', 'error');
     } finally {
@@ -221,6 +232,61 @@ export function AdminStudentsPage() {
       await loadData();
     } catch {
       showToast('Erro ao aprovar aluno.', 'error');
+    }
+  };
+
+  const handleRestoreHistory = async (student: Student) => {
+    const matchedUser =
+      allUsers.find((u) => u.uid === student.uid || u.uid === student.id) ??
+      allUsers.find(
+        (u) => u.email.trim().toLowerCase() === student.email.trim().toLowerCase(),
+      );
+
+    const targetUser: UserProfile = matchedUser ?? {
+      uid: student.uid ?? student.id,
+      name: student.fullName,
+      email: student.email,
+      role: student.memberRole ?? 'aluno',
+      poloIds: student.poloId ? [student.poloId] : [],
+      active: student.status === 'ativo',
+      photoUrl: student.photoUrl ?? null,
+    };
+
+    setRestoringHistory(true);
+    try {
+      const result = await restoreMemberProfileFromHistory({
+        targetUser,
+        existingStudent: student,
+      });
+      await loadData();
+
+      if (result.recoveredItems.length > 0) {
+        showToast(
+          `Restaurado do Firestore: ${result.recoveredItems.join(', ')}.`,
+          'success',
+        );
+      } else {
+        showToast(
+          'Varredura concluída: nenhum dado anterior extra foi encontrado no Firestore.',
+          'info',
+        );
+      }
+
+      if (result.missingFields.length > 0) {
+        setDetailStudent(null);
+        setEditingStudent(result.student);
+        setFormOpen(true);
+        showToast(
+          `Complete na ficha: ${result.missingFields.join(', ')}.`,
+          'info',
+        );
+      } else {
+        setDetailStudent(result.student);
+      }
+    } catch {
+      showToast('Erro ao restaurar histórico no Firestore.', 'error');
+    } finally {
+      setRestoringHistory(false);
     }
   };
 
@@ -484,6 +550,8 @@ export function AdminStudentsPage() {
         }}
         onPromote={(s) => setPromoteStudent(s)}
         onQuickPay={(s) => setPayStudent(s)}
+        onRestoreHistory={handleRestoreHistory}
+        restoringHistory={restoringHistory}
         onDelete={handleDelete}
       />
 

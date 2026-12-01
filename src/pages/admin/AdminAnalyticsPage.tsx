@@ -15,6 +15,7 @@ import { computeBeltDistribution, computeMonthlyMovement } from '../../lib/analy
 import { getMonthRange } from '../../lib/dates';
 import { listPolos } from '../../services/polos';
 import { listAllStudents } from '../../services/students';
+import { isStaffOnlyRole } from '../../services/users';
 import type { Polo, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { CardSkeleton, KpiGridSkeleton } from '../../components/ui/Skeleton';
@@ -33,7 +34,7 @@ export function AdminAnalyticsPage() {
       .then(([p, s]) => {
         if (!active) return;
         setPolos(p);
-        setStudents(s);
+        setStudents(s.filter((item) => !isStaffOnlyRole(item.memberRole)));
       })
       .finally(() => {
         if (active) setLoading(false);

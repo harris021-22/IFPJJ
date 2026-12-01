@@ -88,6 +88,7 @@ export interface Polo {
 export interface Student {
   id: string;
   uid?: string | null;
+  memberRole?: UserRole | null;
   fullName: string;
   email: string;
   phone: string;

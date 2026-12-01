@@ -30,12 +30,17 @@ import {
 import { tryCancelActiveMpSubscription } from './billing';
 import type { CreateStaffUserValues, UpdateStaffUserValues } from '../schemas/polo';
 import type {
+  BeltColor,
   BillingMode,
   PaymentStatus,
   Polo,
   UserProfile,
   UserRole,
 } from '../types/models';
+
+export function isStaffOnlyRole(role: UserRole | null | undefined): boolean {
+  return role === 'professor' || role === 'admin' || role === 'developer';
+}
 
 function getDb() {
   if (!db) throw new Error('Firebase Firestore não inicializado.');
@@ -176,6 +181,11 @@ export async function listMonitorsByPolo(poloId: string): Promise<UserProfile[]>
 export async function createStaffAccount(
   values: CreateStaffUserValues,
   allPolos: Polo[],
+  profileExtras?: {
+    phone?: string;
+    currentBelt?: BeltColor;
+    stripes?: number;
+  },
 ): Promise<string> {
   const firestore = getDb();
   const newUid = await createSecondaryAuthUser(
@@ -224,6 +234,21 @@ export async function createStaffAccount(
   }
 
   await batch.commit();
+
+  // Garante criação imediata da ficha completa (faixa, grau, contato) para todo integrante
+  await ensureMemberRecord({
+    uid: newUid,
+    fullName: values.name.trim(),
+    email: values.email.trim().toLowerCase(),
+    role: values.role,
+    previousRole: values.role,
+    poloId: values.poloIds[0] ?? '',
+    professorId: '',
+    defaultBelt: profileExtras?.currentBelt ?? (values.role === 'professor' ? 'preta' : 'branca'),
+    defaultStripes: profileExtras?.stripes ?? 0,
+    phone: profileExtras?.phone ?? '',
+  });
+
   return newUid;
 }
 
@@ -305,86 +330,35 @@ export async function updateStaffAccount(
 
   await batch.commit();
 
-  // Ao promover para 'professor' (ou 'admin'), o usuário sai da área de alunos
-  // e fica exclusivamente em Usuários & Cargos.
-  if (
-    (values.role === 'professor' || values.role === 'admin') &&
-    targetUser.role !== 'professor' &&
-    targetUser.role !== 'admin'
-  ) {
-    await removeStudentRecordOnPromotion(targetUser.uid);
-  }
+  // PRESERVA 100% da ficha (faixa, graus, telefone, contato, histórico, aulas) ao promover ou rebaixar.
+  // Nunca exclui students/{uid}; apenas sincroniza memberRole, nome e polo se alterado.
+  const targetPoloId =
+    values.role === 'aluno'
+      ? options?.demoteStudentPoloId ?? ''
+      : normalizedPoloIds[0] ?? '';
 
-  // Ao rebaixar de 'professor' para 'monitor' ou 'aluno' (ou qualquer cargo da equipe para 'aluno'),
-  // garante que exista ficha em students/{uid} para aparecer na área de alunos.
-  if (
-    (values.role === 'aluno' && targetUser.role !== 'aluno') ||
-    (values.role === 'monitor' && targetUser.role === 'professor')
-  ) {
-    const targetPoloId =
-      values.role === 'monitor'
-        ? normalizedPoloIds[0] ?? ''
-        : options?.demoteStudentPoloId ?? '';
-    await ensureDemotedStudentRecord({
-      uid: targetUser.uid,
-      fullName: trimmedName,
-      email: targetUser.email,
-      previousRole: targetUser.role,
-      poloId: targetPoloId,
-      professorId: options?.demoteStudentProfessorId ?? '',
-    });
-  }
+  await ensureMemberRecord({
+    uid: targetUser.uid,
+    fullName: trimmedName,
+    email: targetUser.email,
+    role: values.role,
+    previousRole: targetUser.role,
+    poloId: targetPoloId,
+    professorId: options?.demoteStudentProfessorId ?? '',
+  });
 }
 
-async function removeStudentRecordOnPromotion(uid: string): Promise<void> {
-  const firestore = getDb();
-  const docsToRemove: Array<{ id: string; status: string; poloId: string }> = [];
-
-  const directSnap = await getDoc(doc(firestore, 'students', uid));
-  if (directSnap.exists()) {
-    const data = directSnap.data();
-    docsToRemove.push({
-      id: directSnap.id,
-      status: String(data.status ?? ''),
-      poloId: String(data.poloId ?? ''),
-    });
-  }
-
-  const byUidSnap = await getDocs(
-    query(collection(firestore, 'students'), where('uid', '==', uid)),
-  );
-  for (const d of byUidSnap.docs) {
-    if (!docsToRemove.some((item) => item.id === d.id)) {
-      const data = d.data();
-      docsToRemove.push({
-        id: d.id,
-        status: String(data.status ?? ''),
-        poloId: String(data.poloId ?? ''),
-      });
-    }
-  }
-
-  if (docsToRemove.length === 0) return;
-
-  const batch = writeBatch(firestore);
-  for (const item of docsToRemove) {
-    batch.delete(doc(firestore, 'students', item.id));
-    if (item.status === 'ativo' && item.poloId) {
-      batch.update(doc(firestore, 'polos', item.poloId), {
-        activeStudentsCount: increment(-1),
-      });
-    }
-  }
-  await batch.commit();
-}
-
-async function ensureDemotedStudentRecord(params: {
+async function ensureMemberRecord(params: {
   uid: string;
   fullName: string;
   email: string;
+  role: UserRole;
   previousRole: UserRole;
   poloId?: string;
   professorId?: string;
+  defaultBelt?: BeltColor;
+  defaultStripes?: number;
+  phone?: string;
 }): Promise<void> {
   const firestore = getDb();
   const targetPoloId = params.poloId ?? '';
@@ -405,50 +379,97 @@ async function ensureDemotedStudentRecord(params: {
     }
   }
 
+  const wasStaffOnly = isStaffOnlyRole(params.previousRole);
+  const isNowStaffOnly = isStaffOnlyRole(params.role);
   const batch = writeBatch(firestore);
 
   if (existingDocId && existingData) {
-    // Atualiza o polo do aluno caso tenha sido informado no rebaixamento
-    if (targetPoloId && existingData.poloId !== targetPoloId) {
-      batch.update(doc(firestore, 'students', existingDocId), {
-        poloId: targetPoloId,
-        professorId: targetProfessorId || existingData.professorId || '',
-        updatedAt: serverTimestamp(),
-      });
-      if (existingData.status === 'ativo') {
-        if (existingData.poloId) {
-          batch.update(doc(firestore, 'polos', String(existingData.poloId)), {
+    const prevPoloId = String(existingData.poloId ?? '');
+    const nextPoloId = targetPoloId || prevPoloId;
+    const updates: Record<string, unknown> = {
+      fullName: params.fullName,
+      memberRole: params.role,
+      updatedAt: serverTimestamp(),
+    };
+    if (nextPoloId !== prevPoloId) {
+      updates.poloId = nextPoloId;
+    }
+    if (targetProfessorId) {
+      updates.professorId = targetProfessorId;
+    }
+    batch.update(doc(firestore, 'students', existingDocId), updates);
+
+    // Mantém activeStudentsCount coerente (apenas aluno e monitor contam como alunos do polo)
+    if (existingData.status === 'ativo') {
+      if (!wasStaffOnly && isNowStaffOnly && prevPoloId) {
+        const prevPoloSnap = await getDoc(doc(firestore, 'polos', prevPoloId));
+        if (prevPoloSnap.exists()) {
+          batch.update(doc(firestore, 'polos', prevPoloId), {
             activeStudentsCount: increment(-1),
           });
         }
-        batch.update(doc(firestore, 'polos', targetPoloId), {
-          activeStudentsCount: increment(1),
-        });
+      } else if (wasStaffOnly && !isNowStaffOnly && nextPoloId) {
+        const nextPoloSnap = await getDoc(doc(firestore, 'polos', nextPoloId));
+        if (nextPoloSnap.exists()) {
+          batch.update(doc(firestore, 'polos', nextPoloId), {
+            activeStudentsCount: increment(1),
+          });
+        }
+      } else if (!wasStaffOnly && !isNowStaffOnly && nextPoloId !== prevPoloId) {
+        if (prevPoloId) {
+          const prevPoloSnap = await getDoc(doc(firestore, 'polos', prevPoloId));
+          if (prevPoloSnap.exists()) {
+            batch.update(doc(firestore, 'polos', prevPoloId), {
+              activeStudentsCount: increment(-1),
+            });
+          }
+        }
+        if (nextPoloId) {
+          const nextPoloSnap = await getDoc(doc(firestore, 'polos', nextPoloId));
+          if (nextPoloSnap.exists()) {
+            batch.update(doc(firestore, 'polos', nextPoloId), {
+              activeStudentsCount: increment(1),
+            });
+          }
+        }
       }
-      await batch.commit();
     }
+
+    await batch.commit();
     return;
   }
 
+  // Cria ficha inicial apenas se o integrante ainda não tiver documento em students
   const today = getTodayDateString();
+  const initialBelt: BeltColor =
+    params.defaultBelt ??
+    (params.role === 'professor' || params.previousRole === 'professor' ? 'preta' : 'branca');
+  const initialStripes = params.defaultStripes ?? 0;
+  const paying = isPayingRole(params.role);
+  const initialAccess = computeInitialAccessOnEnrollment(new Date());
+
   batch.set(directRef, {
     uid: params.uid,
+    memberRole: params.role,
     fullName: params.fullName,
     email: params.email.trim().toLowerCase(),
-    phone: '',
+    phone: params.phone?.trim() ?? '',
     birthDate: '2000-01-01',
     emergencyContact: '',
     poloId: targetPoloId,
     professorId: targetProfessorId,
     status: 'ativo',
     approvalStatus: 'aprovado',
-    currentBelt: params.previousRole === 'professor' ? 'preta' : 'branca',
-    stripes: 0,
+    currentBelt: initialBelt,
+    stripes: initialStripes,
     currentBeltDate: today,
     classesSinceLastBelt: 0,
     totalClasses: 0,
     lastCheckInDate: null,
-    paymentStatus: 'pendente',
+    paymentStatus: paying ? 'pendente' : 'isento',
+    billingMode: paying ? 'mp_mensal_pix' : 'bolsista',
+    billingExempt: !paying,
+    accessValidUntil: paying ? Timestamp.fromDate(initialAccess.accessValidUntil) : null,
     dueDay: BILLING_DUE_DAY,
     enrolledAt: today,
     deactivatedAt: null,
@@ -456,10 +477,13 @@ async function ensureDemotedStudentRecord(params: {
     updatedAt: serverTimestamp(),
   });
 
-  if (targetPoloId) {
-    batch.update(doc(firestore, 'polos', targetPoloId), {
-      activeStudentsCount: increment(1),
-    });
+  if (!isNowStaffOnly && targetPoloId) {
+    const poloSnap = await getDoc(doc(firestore, 'polos', targetPoloId));
+    if (poloSnap.exists()) {
+      batch.update(doc(firestore, 'polos', targetPoloId), {
+        activeStudentsCount: increment(1),
+      });
+    }
   }
 
   await batch.commit();
@@ -534,6 +558,12 @@ export async function promoteStudentToMonitor(
   });
 
   await batch.commit();
+
+  const stuRef = doc(firestore, 'students', studentUid);
+  const stuSnap = await getDoc(stuRef);
+  if (stuSnap.exists()) {
+    await updateDoc(stuRef, { memberRole: 'monitor', updatedAt: serverTimestamp() });
+  }
 }
 
 /**
@@ -567,14 +597,14 @@ export async function demoteMonitorToAluno(
 
   await batch.commit();
 
-  if (remainingPolos.length === 0) {
-    await ensureDemotedStudentRecord({
-      uid: monitor.uid,
-      fullName: monitor.name,
-      email: monitor.email,
-      previousRole: 'monitor',
-    });
-  }
+  await ensureMemberRecord({
+    uid: monitor.uid,
+    fullName: monitor.name,
+    email: monitor.email,
+    role: remainingPolos.length === 0 ? 'aluno' : 'monitor',
+    previousRole: 'monitor',
+    poloId: remainingPolos[0] ?? poloId,
+  });
 }
 
 export async function createMonitorAccountForPolo(params: {
@@ -610,6 +640,16 @@ export async function createMonitorAccountForPolo(params: {
   });
 
   await batch.commit();
+
+  await ensureMemberRecord({
+    uid: newUid,
+    fullName: params.name.trim(),
+    email: params.email.trim().toLowerCase(),
+    role: 'monitor',
+    previousRole: 'monitor',
+    poloId: params.poloId,
+  });
+
   return newUid;
 }
 

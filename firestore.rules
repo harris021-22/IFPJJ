@@ -318,8 +318,19 @@ service cloud.firestore {
       let photo = request.resource.data.get('photoUrl', null);
       let weight = request.resource.data.get('weightKg', null);
       let height = request.resource.data.get('heightCm', null);
+      let phone = request.resource.data.get('phone', '');
+      let birthDate = request.resource.data.get('birthDate', '');
+      let emergency = request.resource.data.get('emergencyContact', '');
       return isOwnStudentDoc(studentId)
-        && changed.hasOnly(['photoUrl', 'weightKg', 'heightCm', 'updatedAt'])
+        && changed.hasOnly([
+          'photoUrl',
+          'weightKg',
+          'heightCm',
+          'phone',
+          'birthDate',
+          'emergencyContact',
+          'updatedAt'
+        ])
         && (
           photo == null
           || (
@@ -329,7 +340,38 @@ service cloud.firestore {
           )
         )
         && (weight == null || (weight is number && weight >= 15 && weight <= 300))
-        && (height == null || (height is number && height >= 80 && height <= 250));
+        && (height == null || (height is number && height >= 80 && height <= 250))
+        && (phone == null || (phone is string && phone.size() <= 40))
+        && (birthDate == null || (birthDate is string && birthDate.size() <= 20))
+        && (emergency == null || (emergency is string && emergency.size() <= 120));
+    }
+
+    function isDeveloperStudentDoc(data) {
+      return data.get('memberRole', 'aluno') == 'developer';
+    }
+
+    function isValidBeltPromotionUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+        'currentBelt',
+        'stripes',
+        'currentBeltDate',
+        'classesSinceLastBelt',
+        'updatedAt'
+      ])
+        && request.resource.data.currentBelt in [
+          'branca', 'cinza', 'amarela', 'laranja', 'verde',
+          'azul', 'roxa', 'marrom', 'preta'
+        ]
+        && request.resource.data.stripes is number
+        && request.resource.data.stripes >= 0
+        && (
+          (request.resource.data.currentBelt == 'preta' && request.resource.data.stripes <= 10)
+          || (request.resource.data.currentBelt != 'preta' && request.resource.data.stripes <= 4)
+        )
+        && request.resource.data.currentBeltDate is string
+        && request.resource.data.classesSinceLastBelt is number
+        && request.resource.data.classesSinceLastBelt >= 0;
     }
 
     match /students/{studentId} {
@@ -381,15 +423,33 @@ service cloud.firestore {
           && request.resource.data.get('manualAccessOverrideUntil', null) == null
         );
 
-      allow update: if isAdmin()
+      allow update: if isDeveloper()
+        || (
+          hasRole('admin')
+          && !isDeveloperStudentDoc(resource.data)
+        )
+        || (
+          // Administrador pode trocar apenas a faixa/graus do Desenvolvedor
+          hasRole('admin')
+          && isDeveloperStudentDoc(resource.data)
+          && isValidBeltPromotionUpdate()
+        )
         || (
           isProfessor()
+          && !isDeveloperStudentDoc(resource.data)
           && (
             isAssignedToPolo(resource.data.poloId)
             || resource.data.poloId == ''
             || !exists(/databases/$(database)/documents/polos/$(resource.data.poloId))
           )
           && isAssignedToPolo(request.resource.data.poloId)
+        )
+        || (
+          // Professor do polo onde o Desenvolvedor treina pode trocar apenas faixa/graus do Desenvolvedor
+          isProfessor()
+          && isDeveloperStudentDoc(resource.data)
+          && isAssignedToPolo(resource.data.poloId)
+          && isValidBeltPromotionUpdate()
         )
         || (
           // Aluno vinculando pré-cadastro feito pelo professor com o mesmo e-mail
@@ -405,10 +465,15 @@ service cloud.firestore {
         || isValidMonitorCheckInStudentUpdate(studentId)
         || isValidStudentSelfProfileUpdate(studentId);
 
-      // Monitor NÃO pode excluir alunos
-      allow delete: if isAdmin()
+      // Monitor NÃO pode excluir alunos; ninguém exceto o próprio Desenvolvedor exclui a ficha do Dev
+      allow delete: if isDeveloper()
+        || (
+          hasRole('admin')
+          && !isDeveloperStudentDoc(resource.data)
+        )
         || (
           isProfessor()
+          && !isDeveloperStudentDoc(resource.data)
           && (
             isAssignedToPolo(resource.data.poloId)
             || resource.data.poloId == ''
@@ -445,10 +510,18 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/students/$(studentId))
           );
 
-        allow update, delete: if isAdmin()
+        allow update, delete: if isDeveloper()
+          || (
+            hasRole('admin')
+            && (
+              !exists(/databases/$(database)/documents/students/$(studentId))
+              || !isDeveloperStudentDoc(get(/databases/$(database)/documents/students/$(studentId)).data)
+            )
+          )
           || (
             isProfessor()
             && exists(/databases/$(database)/documents/students/$(studentId))
+            && !isDeveloperStudentDoc(get(/databases/$(database)/documents/students/$(studentId)).data)
             && (
               isAssignedToPolo(get(/databases/$(database)/documents/students/$(studentId)).data.poloId)
               || get(/databases/$(database)/documents/students/$(studentId)).data.poloId == ''

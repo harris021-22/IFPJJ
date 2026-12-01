@@ -26,6 +26,7 @@ import {
   promoteStudentBelt,
   updateStudent,
 } from '../../services/students';
+import { isStaffOnlyRole } from '../../services/users';
 import type { Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
@@ -35,7 +36,7 @@ import { StudentFormModal } from '../../components/students/StudentFormModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
-import { PaymentStatusBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
+import { PaymentStatusBadge, RoleBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
 import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
@@ -79,8 +80,17 @@ export function ProfessorDashboardPage() {
         listStudentsByPolo(poloId),
         canManage ? listStudentsWithoutPolo().catch(() => []) : Promise.resolve([]),
       ]);
-      setStudents(poloList);
-      setUnassignedStudents(noPoloList);
+      const profIdSet = new Set(selectedPolo?.professorIds ?? []);
+      const isPoloMember = (s: Student) =>
+        (s.memberRole === 'developer' || !isStaffOnlyRole(s.memberRole)) &&
+        !profIdSet.has(s.id) &&
+        !(s.uid && profIdSet.has(s.uid));
+      const isUnassignedStudent = (s: Student) =>
+        !isStaffOnlyRole(s.memberRole) &&
+        !profIdSet.has(s.id) &&
+        !(s.uid && profIdSet.has(s.uid));
+      setStudents(poloList.filter(isPoloMember));
+      setUnassignedStudents(noPoloList.filter(isUnassignedStudent));
     } catch {
       showToast('Erro ao carregar alunos do polo.', 'error');
     } finally {
@@ -441,13 +451,18 @@ export function ProfessorDashboardPage() {
                                 size="md"
                               />
                               <div className="min-w-0">
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailStudent(s)}
-                                  className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
-                                >
-                                  {s.fullName}
-                                </button>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailStudent(s)}
+                                    className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
+                                  >
+                                    {s.fullName}
+                                  </button>
+                                  {s.memberRole === 'developer' ? (
+                                    <RoleBadge role="developer" />
+                                  ) : null}
+                                </div>
                                 <p className="text-xs text-slate-500">{s.phone || s.email}</p>
                                 {missingPolo ? (
                                   <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
@@ -523,16 +538,34 @@ export function ProfessorDashboardPage() {
         open={Boolean(detailStudent)}
         onClose={() => setDetailStudent(null)}
         student={detailStudent}
+        memberRole={detailStudent?.memberRole ?? null}
         poloName={detailStudent?.poloId ? selectedPolo?.name ?? '' : 'Sem polo vinculado'}
-        canManage={canManage}
-        canManageFinance={canManage}
-        onEdit={(s) => {
-          setEditingStudent(s);
-          setFormOpen(true);
-        }}
-        onPromote={(s) => setPromoteStudent(s)}
-        onQuickPay={(s) => setPayStudent(s)}
-        onDelete={handleDelete}
+        canManage={
+          canManage &&
+          (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
+        }
+        canManageFinance={canManage && detailStudent?.memberRole !== 'developer'}
+        onEdit={
+          canManage &&
+          (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
+            ? (s) => {
+                setEditingStudent(s);
+                setFormOpen(true);
+              }
+            : undefined
+        }
+        onPromote={canManage ? (s) => setPromoteStudent(s) : undefined}
+        onQuickPay={
+          canManage && detailStudent?.memberRole !== 'developer'
+            ? (s) => setPayStudent(s)
+            : undefined
+        }
+        onDelete={
+          canManage &&
+          (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
+            ? handleDelete
+            : undefined
+        }
       />
 
       <BeltPromotionModal

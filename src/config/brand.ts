@@ -107,7 +107,7 @@ export const BELT_OPTIONS: BeltMeta[] = [
     textHex: '#FFFFFF',
     borderHex: '#020617',
     tipHex: '#C81E1E',
-    maxStripes: 4,
+    maxStripes: 10,
   },
 ];
 
@@ -118,6 +118,10 @@ export const BELT_MAP: Record<BeltColor, BeltMeta> = BELT_OPTIONS.reduce(
   },
   {} as Record<BeltColor, BeltMeta>,
 );
+
+export function getMaxStripesForBelt(belt: BeltColor): number {
+  return BELT_MAP[belt]?.maxStripes ?? 4;
+}
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   developer: 'Desenvolvedor',

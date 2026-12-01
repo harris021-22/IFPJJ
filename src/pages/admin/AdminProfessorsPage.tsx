@@ -1,16 +1,39 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertTriangle, ArrowUpCircle, ArrowUpDown, Lock, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpCircle,
+  ArrowUpDown,
+  FileText,
+  Lock,
+  Phone,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import {
+  BELT_OPTIONS,
+  getMaxStripesForBelt,
+  ROLE_LABELS,
+} from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import { getTodayDateString } from '../../lib/dates';
 import {
   createStaffUserSchema,
   updateStaffUserSchema,
   type CreateStaffUserValues,
   type UpdateStaffUserValues,
 } from '../../schemas/polo';
+import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
 import { cleanupOrphanPoloIds, listPolos } from '../../services/polos';
-import { listAllStudents } from '../../services/students';
+import {
+  listAllStudents,
+  promoteStudentBelt,
+  restoreMemberProfileFromHistory,
+  upsertMemberProfile,
+} from '../../services/students';
 import {
   createStaffAccount,
   deleteStaffUserPermanently,
@@ -18,8 +41,11 @@ import {
   toggleUserActive,
   updateStaffAccount,
 } from '../../services/users';
-import type { Polo, Student, UserProfile, UserRole } from '../../types/models';
+import type { BeltColor, Polo, Student, UserProfile, UserRole } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import { StudentDetailModal } from '../../components/students/StudentDetailModal';
+import { StudentFormModal } from '../../components/students/StudentFormModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
@@ -47,6 +73,27 @@ export function AdminProfessorsPage() {
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [demoteStudentPoloId, setDemoteStudentPoloId] = useState('');
+
+  // Campos rápidos opcionais da ficha ao criar conta direta de equipe
+  const [createPhone, setCreatePhone] = useState('');
+  const [createBelt, setCreateBelt] = useState<BeltColor>('preta');
+  const [createStripes, setCreateStripes] = useState<number>(0);
+
+  // Modais de Ficha completa da equipe (Developer, Admin, Professor, Monitor)
+  const [detailMember, setDetailMember] = useState<{
+    user: UserProfile;
+    student: Student;
+  } | null>(null);
+  const [editingProfileMember, setEditingProfileMember] = useState<{
+    user: UserProfile;
+    student: Student;
+    hasPersistedDoc: boolean;
+  } | null>(null);
+  const [promotingMember, setPromotingMember] = useState<{
+    user: UserProfile;
+    student: Student;
+  } | null>(null);
+  const [restoringUid, setRestoringUid] = useState<string | null>(null);
 
   // Estado do modal "Promover Aluno"
   const [studentSearch, setStudentSearch] = useState('');
@@ -155,12 +202,166 @@ export function AdminProfessorsPage() {
   }, [staffUsers, staffFilter, searchTerm]);
 
   const canEditTarget = (target: UserProfile): boolean => {
-    // Desenvolvedor é fixo e imutável — ninguém edita ou troca
+    // Desenvolvedor é fixo e imutável — ninguém edita ou troca o cargo
     if (target.role === 'developer') return false;
     // Somente o Desenvolvedor pode editar/trocar o Administrador
     if (target.role === 'admin') return isDev;
     // Admin e Desenvolvedor podem editar/promover/rebaixar Professores e Monitores
     return true;
+  };
+
+  const canEditMemberProfile = (target: UserProfile): boolean => {
+    if (isDev) return true;
+    if (target.uid === userProfile?.uid) return true;
+    if (target.role === 'developer' || target.role === 'admin') return false;
+    return true;
+  };
+
+  const canPromoteMemberBelt = (target: UserProfile): boolean => {
+    if (isDev) return true;
+    // Administrador pode trocar a faixa/graus do Desenvolvedor (sem alterar cargo ou dados da conta)
+    if (target.role === 'developer') return true;
+    if (target.uid === userProfile?.uid) return true;
+    if (target.role === 'admin') return false;
+    return true;
+  };
+
+  const buildFallbackStudent = (member: UserProfile): Student => {
+    const existing = studentByUid.get(member.uid);
+    if (existing) {
+      return {
+        ...existing,
+        memberRole: member.role,
+        photoUrl: existing.photoUrl ?? member.photoUrl ?? null,
+      };
+    }
+    const today = getTodayDateString();
+    const isExempt = member.role === 'admin' || member.role === 'developer';
+    return {
+      id: member.uid,
+      uid: member.uid,
+      memberRole: member.role,
+      fullName: member.name,
+      email: member.email,
+      phone: '',
+      birthDate: '',
+      emergencyContact: '',
+      poloId: member.poloIds[0] ?? '',
+      professorId: '',
+      status: member.active ? 'ativo' : 'inativo',
+      approvalStatus: 'aprovado',
+      currentBelt: member.role === 'professor' ? 'preta' : 'branca',
+      stripes: 0,
+      currentBeltDate: today,
+      classesSinceLastBelt: 0,
+      totalClasses: 0,
+      lastCheckInDate: null,
+      paymentStatus:
+        isExempt || member.billingExempt ? 'bolsista' : member.paymentStatus ?? 'pendente',
+      dueDay: member.dueDay ?? 5,
+      billingMode: member.billingMode ?? (isExempt ? 'bolsista' : 'mp_mensal_pix'),
+      billingExempt: member.billingExempt ?? isExempt,
+      enrolledAt: today,
+      deactivatedAt: null,
+      photoUrl: member.photoUrl ?? null,
+      weightKg: null,
+      heightCm: null,
+    };
+  };
+
+  const openMemberDetail = (member: UserProfile) => {
+    setDetailMember({
+      user: member,
+      student: buildFallbackStudent(member),
+    });
+  };
+
+  const openMemberProfileEdit = (
+    member: UserProfile,
+    studentOverride?: Student,
+    persistedOverride?: boolean,
+  ) => {
+    const persisted = studentByUid.get(member.uid);
+    setEditingProfileMember({
+      user: member,
+      student: studentOverride ?? persisted ?? buildFallbackStudent(member),
+      hasPersistedDoc: persistedOverride ?? Boolean(persisted),
+    });
+  };
+
+  const handleSaveMemberProfile = async (values: StudentFormValues) => {
+    if (!editingProfileMember || !userProfile) return;
+    try {
+      await upsertMemberProfile({
+        targetUser: editingProfileMember.user,
+        existingStudent: editingProfileMember.hasPersistedDoc
+          ? editingProfileMember.student
+          : null,
+        values,
+        awardedByUid: userProfile.uid,
+        awardedByName: userProfile.name,
+      });
+      showToast(`Ficha de ${editingProfileMember.user.name} salva com sucesso.`, 'success');
+      setEditingProfileMember(null);
+      await loadData();
+    } catch {
+      showToast('Erro ao salvar ficha do integrante.', 'error');
+    }
+  };
+
+  const handlePromoteMemberBelt = async (values: BeltPromotionValues) => {
+    if (!promotingMember || !userProfile) return;
+    try {
+      await promoteStudentBelt(
+        promotingMember.student,
+        values,
+        userProfile.uid,
+        userProfile.name,
+      );
+      showToast(`Graduação de ${promotingMember.user.name} registrada com sucesso.`, 'success');
+      setPromotingMember(null);
+      await loadData();
+    } catch {
+      showToast('Erro ao registrar graduação.', 'error');
+    }
+  };
+
+  const handleRestoreMemberHistory = async (member: UserProfile) => {
+    setRestoringUid(member.uid);
+    try {
+      const result = await restoreMemberProfileFromHistory({
+        targetUser: member,
+        existingStudent: studentByUid.get(member.uid) ?? null,
+      });
+      await loadData();
+
+      if (result.recoveredItems.length > 0) {
+        showToast(
+          `Restaurado do Firestore: ${result.recoveredItems.join(', ')}.`,
+          'success',
+        );
+      } else {
+        showToast(
+          'Varredura concluída: nenhum dado anterior extra foi encontrado no Firestore.',
+          'info',
+        );
+      }
+
+      if (result.missingFields.length > 0) {
+        setDetailMember(null);
+        openMemberProfileEdit(member, result.student, true);
+        showToast(
+          `Complete na ficha: ${result.missingFields.join(', ')}.`,
+          'info',
+        );
+      } else {
+        setDetailMember({ user: member, student: result.student });
+      }
+    } catch {
+      showToast('Erro ao varrer histórico no Firestore.', 'error');
+    } finally {
+      setRestoringUid(null);
+    }
   };
 
   const handleCreate = async (values: CreateStaffUserValues) => {
@@ -173,9 +374,17 @@ export function AdminProfessorsPage() {
     }
 
     try {
-      await createStaffAccount(values, polos);
-      showToast('Conta criada e vinculada com sucesso.', 'success');
+      const safeStripes = Math.min(createStripes, getMaxStripesForBelt(createBelt));
+      await createStaffAccount(values, polos, {
+        phone: createPhone.trim(),
+        currentBelt: createBelt,
+        stripes: safeStripes,
+      });
+      showToast('Conta e ficha criadas com sucesso.', 'success');
       setCreateOpen(false);
+      setCreatePhone('');
+      setCreateBelt('preta');
+      setCreateStripes(0);
       createForm.reset({
         name: '',
         email: '',
@@ -492,6 +701,7 @@ export function AdminProfessorsPage() {
                 <tr>
                   <th className="px-5 py-3">Nome / E-mail</th>
                   <th className="px-4 py-3">Cargo</th>
+                  <th className="px-4 py-3">Graduação & Contato</th>
                   <th className="px-4 py-3">Polos Vinculados</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Ações</th>
@@ -500,23 +710,58 @@ export function AdminProfessorsPage() {
               <tbody className="divide-y divide-slate-100">
                 {filteredStaff.map((member) => {
                   const editable = canEditTarget(member);
+                  const linked = studentByUid.get(member.uid);
+                  const avatarUrl = linked?.photoUrl ?? member.photoUrl;
                   return (
                     <tr key={member.uid} className="hover:bg-slate-50/70">
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
                           <StudentAvatar
                             name={member.name}
-                            photoUrl={member.photoUrl}
+                            photoUrl={avatarUrl}
                             size="md"
                           />
                           <div className="min-w-0">
-                            <p className="font-bold text-slate-900">{member.name}</p>
+                            <button
+                              type="button"
+                              onClick={() => openMemberDetail(member)}
+                              className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
+                            >
+                              {member.name}
+                            </button>
                             <p className="text-xs text-slate-500">{member.email}</p>
                           </div>
                         </div>
                       </td>
                       <td className="px-4 py-3.5">
                         <RoleBadge role={member.role} />
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {linked ? (
+                          <div className="space-y-1">
+                            <BeltBadge
+                              belt={linked.currentBelt}
+                              stripes={linked.stripes}
+                              compact
+                            />
+                            <p className="flex items-center gap-1 text-xs text-slate-500">
+                              <Phone className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span>{linked.phone || 'Sem contato'}</span>
+                            </p>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              canEditMemberProfile(member)
+                                ? openMemberProfileEdit(member)
+                                : openMemberDetail(member)
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                          >
+                            Preencher ficha
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         {member.poloIds.length === 0 ? (
@@ -558,31 +803,41 @@ export function AdminProfessorsPage() {
                         </button>
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        {editable ? (
-                          <div className="flex justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openEdit(member)}
-                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                            >
-                              <ArrowUpDown className="h-3.5 w-3.5 text-[#C81E1E]" />
-                              Alterar Cargo
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteStaff(member)}
-                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
-                              title="Excluir usuário permanentemente"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-400">
-                            <Lock className="h-3.5 w-3.5" />
-                            {member.role === 'developer' ? 'Fixo' : 'Somente Dev'}
-                          </span>
-                        )}
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openMemberDetail(member)}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-slate-500" />
+                            Ficha
+                          </button>
+                          {editable ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEdit(member)}
+                                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                <ArrowUpDown className="h-3.5 w-3.5 text-[#C81E1E]" />
+                                Alterar Cargo
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteStaff(member)}
+                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                                title="Excluir usuário permanentemente"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-400">
+                              <Lock className="h-3.5 w-3.5" />
+                              {member.role === 'developer' ? 'Cargo fixo' : 'Somente Dev'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -812,6 +1067,60 @@ export function AdminProfessorsPage() {
             </select>
           </div>
 
+          {/* Dados iniciais da ficha (contato, faixa e graus) */}
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+            <div className="sm:col-span-3">
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Telefone / WhatsApp
+              </label>
+              <input
+                type="text"
+                value={createPhone}
+                onChange={(e) => setCreatePhone(e.target.value)}
+                placeholder="(11) 99999-0000"
+                className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Faixa</label>
+              <select
+                value={createBelt}
+                onChange={(e) => {
+                  const nextBelt = e.target.value as BeltColor;
+                  setCreateBelt(nextBelt);
+                  const maxForBelt = getMaxStripesForBelt(nextBelt);
+                  if (createStripes > maxForBelt) setCreateStripes(maxForBelt);
+                }}
+                className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+              >
+                {BELT_OPTIONS.map((b) => (
+                  <option key={b.value} value={b.value}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Graus</label>
+              <select
+                value={createStripes}
+                onChange={(e) => setCreateStripes(Number(e.target.value))}
+                className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+              >
+                {Array.from(
+                  { length: getMaxStripesForBelt(createBelt) + 1 },
+                  (_, idx) => idx,
+                ).map((g) => (
+                  <option key={g} value={g}>
+                    {g === 0 ? 'Sem graus' : `${g}º grau`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           {createShowsPolos ? (
             <div>
               <p className="mb-2 text-xs font-semibold text-slate-700">
@@ -966,14 +1275,15 @@ export function AdminProfessorsPage() {
                 ))}
               </select>
               <p className="mt-1 text-xs text-slate-500">
-                O ex-professor será movido para a lista de alunos já vinculado ao polo escolhido.
+                O ex-professor volta para a lista de alunos já vinculado ao polo escolhido, mantendo
+                100% da ficha intacta (faixa, graus, contato e histórico).
               </p>
             </div>
           ) : (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
               {watchedEditRole === 'aluno'
-                ? 'Ao rebaixar para Aluno, o usuário sai da equipe e os vínculos com os polos são removidos.'
-                : 'O Administrador tem acesso global a todos os polos e dados da rede.'}
+                ? 'Ao rebaixar para Aluno, apenas o cargo e os vínculos de equipe mudam — todos os dados da ficha (faixa, graus, telefone e histórico) são mantidos.'
+                : 'O Administrador tem acesso global a todos os polos e dados da rede, mantendo sua ficha completa.'}
             </div>
           )}
 
@@ -1010,6 +1320,69 @@ export function AdminProfessorsPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Modal Ficha do Integrante (Developer, Admin, Professor, Monitor) */}
+      <StudentDetailModal
+        open={Boolean(detailMember)}
+        onClose={() => setDetailMember(null)}
+        student={detailMember?.student ?? null}
+        memberRole={detailMember?.user.role ?? null}
+        poloName={
+          detailMember?.student.poloId && poloNameMap.has(detailMember.student.poloId)
+            ? poloNameMap.get(detailMember.student.poloId) ?? 'Polo'
+            : detailMember?.user.poloIds.length
+              ? detailMember.user.poloIds
+                  .map((pid) => poloNameMap.get(pid) ?? pid)
+                  .join(', ')
+              : 'Acesso global / Sem polo'
+        }
+        canManage={detailMember ? canEditMemberProfile(detailMember.user) : false}
+        canManageFinance={false}
+        onEdit={
+          detailMember && canEditMemberProfile(detailMember.user)
+            ? () => openMemberProfileEdit(detailMember.user, detailMember.student)
+            : undefined
+        }
+        onPromote={
+          detailMember && canPromoteMemberBelt(detailMember.user)
+            ? () => setPromotingMember(detailMember)
+            : undefined
+        }
+        onRestoreHistory={
+          detailMember && canEditMemberProfile(detailMember.user)
+            ? () => handleRestoreMemberHistory(detailMember.user)
+            : undefined
+        }
+        restoringHistory={
+          Boolean(detailMember && restoringUid === detailMember.user.uid)
+        }
+      />
+
+      {/* Modal Editar / Preencher Ficha de Integrante */}
+      <StudentFormModal
+        open={Boolean(editingProfileMember)}
+        onClose={() => setEditingProfileMember(null)}
+        student={editingProfileMember?.student ?? null}
+        polos={polos}
+        defaultPoloId={editingProfileMember?.user.poloIds[0] ?? ''}
+        isStaffMember={
+          editingProfileMember
+            ? editingProfileMember.user.role !== 'aluno'
+            : false
+        }
+        memberRoleLabel={
+          editingProfileMember ? ROLE_LABELS[editingProfileMember.user.role] : undefined
+        }
+        onSubmitValues={handleSaveMemberProfile}
+      />
+
+      {/* Modal Registrar Graduação de Integrante */}
+      <BeltPromotionModal
+        open={Boolean(promotingMember)}
+        onClose={() => setPromotingMember(null)}
+        student={promotingMember?.student ?? null}
+        onPromote={handlePromoteMemberBelt}
+      />
     </AppShell>
   );
 }

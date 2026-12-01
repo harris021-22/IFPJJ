@@ -60,7 +60,7 @@ import {
 } from '../../services/payments';
 import { listPolos } from '../../services/polos';
 import { listAllStudents } from '../../services/students';
-import { listAllUsers } from '../../services/users';
+import { isStaffOnlyRole, listAllUsers } from '../../services/users';
 import type {
   AuditLog,
   BillingSettings,
@@ -205,6 +205,7 @@ export function AdminFinancePage() {
     }
     const list: MemberTarget[] = [];
     const seen = new Set<string>();
+    const userUidSet = new Set(users.map((u) => u.uid));
 
     for (const u of users) {
       if (!u.active || !isPayingRole(u.role)) continue;
@@ -224,8 +225,9 @@ export function AdminFinancePage() {
 
     for (const s of students) {
       if (s.status !== 'ativo') continue;
+      if (isStaffOnlyRole(s.memberRole)) continue;
       const key = s.uid || s.id;
-      if (seen.has(key)) continue;
+      if (seen.has(key) || userUidSet.has(key)) continue;
       seen.add(key);
       list.push({
         uid: s.uid ?? null,

@@ -16,7 +16,7 @@ import {
 } from '../../services/billing';
 import { isMercadoPagoPaidInvoice, listPayments } from '../../services/payments';
 import { listStudentsByPolo } from '../../services/students';
-import { listMonitorsByPolo } from '../../services/users';
+import { isStaffOnlyRole, listMonitorsByPolo } from '../../services/users';
 import type {
   BillingSettings,
   PayingRole,
@@ -130,9 +130,10 @@ export function ProfessorFinancePage() {
       });
     }
 
-    // Alunos ativos do polo (exceto eventual ficha ligada ao próprio professor)
+    // Alunos ativos do polo (exceto eventual ficha ligada à equipe: professor/admin/developer)
     for (const s of students) {
       if (s.status !== 'ativo') continue;
+      if (isStaffOnlyRole(s.memberRole)) continue;
       if (s.uid && s.uid === userProfile?.uid) continue;
       if (s.uid && seenUids.has(s.uid)) {
         // Completa studentId no registro de monitor já inserido

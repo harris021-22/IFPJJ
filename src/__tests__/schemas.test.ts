@@ -10,7 +10,13 @@ import {
 import { poloSchema, updateStaffUserSchema } from '../schemas/polo';
 import { generateMonthlyPaymentsSchema, recordPaymentSchema } from '../schemas/payment';
 import { parseQrPayload } from '../schemas/qr';
-import { beltPromotionSchema, studentOnboardingSchema, studentSchema } from '../schemas/student';
+import {
+  beltPromotionSchema,
+  memberProfileSchema,
+  studentOnboardingSchema,
+  studentSchema,
+  studentSelfProfileSchema,
+} from '../schemas/student';
 
 describe('Schemas Zod — IFPJJ', () => {
   it('valida login e cadastro de aluno', () => {
@@ -100,6 +106,58 @@ describe('Schemas Zod — IFPJJ', () => {
         date: '2026-11-30',
         resetClassesCounter: true,
         notes: 'Exame anual',
+      }).success,
+    ).toBe(true);
+
+    // Faixa preta aceita até 10 graus (ex.: Professor Clayton faixa preta 5º/6º grau)
+    expect(
+      beltPromotionSchema.safeParse({
+        belt: 'preta',
+        stripes: 5,
+        date: '2026-11-30',
+        resetClassesCounter: false,
+        notes: '5º grau na faixa preta',
+      }).success,
+    ).toBe(true);
+
+    // Faixas coloridas continuam limitadas a 4 graus
+    expect(
+      beltPromotionSchema.safeParse({
+        belt: 'marrom',
+        stripes: 5,
+        date: '2026-11-30',
+        resetClassesCounter: false,
+        notes: '',
+      }).success,
+    ).toBe(false);
+
+    // Ficha completa para equipe (professor, monitor, admin, developer) sem polo/professor obrigatório
+    expect(
+      memberProfileSchema.safeParse({
+        fullName: 'Professor Clayton',
+        email: 'clayton@ifpjj.com',
+        phone: '11999990000',
+        birthDate: '1982-04-10',
+        emergencyContact: 'Esposa 11988880000',
+        poloId: '',
+        professorId: '',
+        status: 'ativo',
+        currentBelt: 'preta',
+        stripes: 6,
+        currentBeltDate: '2020-01-01',
+        paymentStatus: 'bolsista',
+        dueDay: 5,
+        enrolledAt: '2015-01-01',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      studentSelfProfileSchema.safeParse({
+        phone: '(11) 98765-4321',
+        birthDate: '1992-07-15',
+        emergencyContact: 'Mãe (11) 91234-5678',
+        weightKg: '82.5',
+        heightCm: '178',
       }).success,
     ).toBe(true);
   });

@@ -23,6 +23,7 @@ import {
 } from '../lib/billing';
 import { buildDueDate, getCurrentMonthString, getTodayDateString, isPaymentOverdue } from '../lib/dates';
 import { db } from '../lib/firebase';
+import { isStaffOnlyRole } from './users';
 import type {
   CashSettlementStatus,
   PayingRole,
@@ -215,6 +216,7 @@ export async function generateMonthlyInvoicesForAllPayers(params: {
 
   const candidates = new Map<string, PayerCandidate>();
   const studentByUid = new Map<string, Student>();
+  const userUidSet = new Set(params.users.map((u) => u.uid));
 
   for (const s of params.students) {
     if (s.uid) studentByUid.set(s.uid, s);
@@ -246,8 +248,9 @@ export async function generateMonthlyInvoicesForAllPayers(params: {
   // 2. Alunos ativos pré-cadastrados que ainda não têm login (uid == null)
   for (const s of params.students) {
     if (s.status !== 'ativo') continue;
+    if (isStaffOnlyRole(s.memberRole)) continue;
     const key = s.uid || s.id;
-    if (candidates.has(key)) continue;
+    if (candidates.has(key) || userUidSet.has(key)) continue;
 
     const chosenPlan = (s.planId && planMap.get(s.planId)) || params.defaultPlan;
     candidates.set(key, {
@@ -354,7 +357,9 @@ export async function generateMonthlyPayments(params: {
 }): Promise<{ createdCount: number }> {
   const firestore = getDb();
   const today = getTodayDateString();
-  const activeStudents = params.students.filter((s) => s.status === 'ativo' && !s.billingExempt);
+  const activeStudents = params.students.filter(
+    (s) => s.status === 'ativo' && !s.billingExempt && !isStaffOnlyRole(s.memberRole),
+  );
   const existingKeys = new Set(
     params.existingPayments
       .filter((p) => p.referenceMonth === params.referenceMonth)

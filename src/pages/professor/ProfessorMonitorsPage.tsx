@@ -9,6 +9,7 @@ import { listStudentsByPolo } from '../../services/students';
 import {
   createMonitorAccountForPolo,
   demoteMonitorToAluno,
+  isStaffOnlyRole,
   listMonitorsByPolo,
   promoteStudentToMonitor,
   toggleUserActive,
@@ -82,6 +83,7 @@ export function ProfessorMonitorsPage() {
     const q = studentSearch.trim().toLowerCase();
     return students.filter((s) => {
       if (s.status !== 'ativo' || !s.uid) return false;
+      if (isStaffOnlyRole(s.memberRole)) return false;
       if (monitorUidSet.has(s.uid)) return false;
       if (q && !s.fullName.toLowerCase().includes(q) && !s.email.toLowerCase().includes(q)) {
         return false;

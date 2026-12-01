@@ -9,7 +9,7 @@ interface BeltBadgeProps {
 
 export function BeltBadge({ belt, stripes, compact = false }: BeltBadgeProps) {
   const meta = BELT_MAP[belt] ?? BELT_MAP.branca;
-  const clampedStripes = Math.max(0, Math.min(4, stripes));
+  const clampedStripes = Math.max(0, Math.min(meta.maxStripes, stripes));
 
   return (
     <div
@@ -51,7 +51,7 @@ interface BeltVisualBarProps {
 
 export function BeltVisualBar({ belt, stripes }: BeltVisualBarProps) {
   const meta = BELT_MAP[belt] ?? BELT_MAP.branca;
-  const clampedStripes = Math.max(0, Math.min(4, stripes));
+  const clampedStripes = Math.max(0, Math.min(meta.maxStripes, stripes));
 
   return (
     <div className="w-full">
@@ -73,7 +73,7 @@ export function BeltVisualBar({ belt, stripes }: BeltVisualBarProps) {
         />
         {/* Ponta da faixa (graus) */}
         <div
-          className="relative z-10 flex h-full w-24 items-center justify-center gap-1.5 px-3"
+          className="relative z-10 flex h-full min-w-24 items-center justify-center gap-1.5 px-3"
           style={{ backgroundColor: meta.tipHex }}
         >
           {clampedStripes === 0 ? (
@@ -82,7 +82,9 @@ export function BeltVisualBar({ belt, stripes }: BeltVisualBarProps) {
             Array.from({ length: clampedStripes }).map((_, idx) => (
               <span
                 key={idx}
-                className="h-6 w-2 rounded-[2px] bg-white shadow-xs"
+                className={`h-6 rounded-[2px] bg-white shadow-xs ${
+                  clampedStripes > 6 ? 'w-1.5' : 'w-2'
+                }`}
                 aria-hidden="true"
               />
             ))

@@ -63,8 +63,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let unsubUserDoc: (() => void) | null = null;
     let unsubStudentDoc: (() => void) | null = null;
+    let authSessionSeq = 0;
 
     const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      authSessionSeq += 1;
+      const currentSeq = authSessionSeq;
+
       if (unsubUserDoc) {
         unsubUserDoc();
         unsubUserDoc = null;
@@ -93,9 +97,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: firebaseUser.email || '',
         });
 
+        if (currentSeq !== authSessionSeq) return;
+
         unsubUserDoc = onSnapshot(
           doc(db!, 'users', firebaseUser.uid),
           async (snap) => {
+            if (currentSeq !== authSessionSeq) return;
+
             if (!snap.exists()) {
               setUserProfile(null);
               setStudentProfile(null);
@@ -106,22 +114,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const profile = mapUserProfile(snap.id, snap.data());
             setUserProfile(profile);
 
-            if (profile.role === 'aluno') {
-              const found = await getStudentByUidOrEmail(
-                firebaseUser.uid,
-                firebaseUser.email,
-              );
-              setStudentProfile(found);
+            // Carrega e sincroniza a ficha do integrante para TODOS os cargos
+            // (aluno, monitor, professor, admin e developer)
+            if (!unsubStudentDoc) {
+              try {
+                const found = await getStudentByUidOrEmail(
+                  firebaseUser.uid,
+                  firebaseUser.email,
+                );
+                if (currentSeq !== authSessionSeq) return;
+                setStudentProfile(found);
 
-              if (found && !unsubStudentDoc) {
-                unsubStudentDoc = onSnapshot(doc(db!, 'students', found.id), (stuSnap) => {
-                  if (stuSnap.exists()) {
-                    setStudentProfile(mapStudent(stuSnap.id, stuSnap.data()));
-                  }
-                });
+                const watchDocId = found?.id ?? firebaseUser.uid;
+                unsubStudentDoc = onSnapshot(
+                  doc(db!, 'students', watchDocId),
+                  (stuSnap) => {
+                    if (currentSeq !== authSessionSeq) return;
+                    if (stuSnap.exists()) {
+                      setStudentProfile(mapStudent(stuSnap.id, stuSnap.data()));
+                    } else {
+                      setStudentProfile(null);
+                    }
+                  },
+                  () => {
+                    // Ignora erro transitório na escuta da ficha
+                  },
+                );
+              } catch {
+                if (currentSeq === authSessionSeq) {
+                  setStudentProfile(null);
+                }
               }
-            } else {
-              setStudentProfile(null);
             }
             setLoading(false);
           },
@@ -135,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => {
+      authSessionSeq += 1;
       unsubAuth();
       if (unsubUserDoc) unsubUserDoc();
       if (unsubStudentDoc) unsubStudentDoc();

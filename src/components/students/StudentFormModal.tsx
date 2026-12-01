@@ -1,9 +1,9 @@
 import { useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { BELT_OPTIONS } from '../../config/brand';
+import { BELT_OPTIONS, getMaxStripesForBelt } from '../../config/brand';
 import { getTodayDateString } from '../../lib/dates';
-import { studentSchema, type StudentFormValues } from '../../schemas/student';
+import { memberProfileSchema, studentSchema, type StudentFormValues } from '../../schemas/student';
 import type { Polo, Student } from '../../types/models';
 import { Modal } from '../ui/Modal';
 
@@ -13,6 +13,8 @@ interface StudentFormModalProps {
   student: Student | null;
   polos: Polo[];
   defaultPoloId?: string;
+  isStaffMember?: boolean;
+  memberRoleLabel?: string;
   onSubmitValues: (values: StudentFormValues) => Promise<void>;
 }
 
@@ -22,6 +24,8 @@ export function StudentFormModal({
   student,
   polos,
   defaultPoloId,
+  isStaffMember = false,
+  memberRoleLabel,
   onSubmitValues,
 }: StudentFormModalProps) {
   const today = getTodayDateString();
@@ -34,7 +38,7 @@ export function StudentFormModal({
     reset,
     formState: { errors, isSubmitting },
   } = useForm<StudentFormValues>({
-    resolver: zodResolver(studentSchema),
+    resolver: zodResolver(isStaffMember ? memberProfileSchema : studentSchema),
     defaultValues: {
       fullName: '',
       email: '',
@@ -57,8 +61,9 @@ export function StudentFormModal({
     if (!open) return;
     if (student) {
       const hasExistingPolo = Boolean(student.poloId && polos.some((p) => p.id === student.poloId));
-      const resolvedPoloId =
-        (hasExistingPolo ? student.poloId : '') || defaultPoloId || polos[0]?.id || '';
+      const resolvedPoloId = isStaffMember
+        ? (hasExistingPolo ? student.poloId : defaultPoloId || '')
+        : (hasExistingPolo ? student.poloId : '') || defaultPoloId || polos[0]?.id || '';
       const resolvedPolo = polos.find((p) => p.id === resolvedPoloId);
       const validExistingProfessor =
         hasExistingPolo &&
@@ -72,9 +77,9 @@ export function StudentFormModal({
       reset({
         fullName: student.fullName,
         email: student.email,
-        phone: student.phone || '(00) 00000-0000',
+        phone: student.phone || '',
         birthDate: student.birthDate || '2000-01-01',
-        emergencyContact: student.emergencyContact || 'Não informado',
+        emergencyContact: student.emergencyContact || '',
         poloId: resolvedPoloId,
         professorId: resolvedProfessorId,
         status: student.status,
@@ -114,6 +119,16 @@ export function StudentFormModal({
   }, [open, student, polos, defaultPoloId, reset, today]);
 
   const selectedPoloId = watch('poloId');
+  const watchedBelt = watch('currentBelt');
+  const maxStripes = getMaxStripesForBelt(watchedBelt);
+
+  useEffect(() => {
+    const currentStripes = watch('stripes');
+    if (Number.isFinite(currentStripes) && currentStripes > maxStripes) {
+      setValue('stripes', maxStripes);
+    }
+  }, [maxStripes, setValue, watch]);
+
   const selectedPolo = useMemo(
     () => polos.find((p) => p.id === selectedPoloId) ?? null,
     [polos, selectedPoloId],
@@ -145,8 +160,14 @@ export function StudentFormModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={student ? 'Editar Aluno' : 'Cadastrar Novo Aluno'}
-      subtitle="Preencha os dados cadastrais, graduação e vínculo no polo."
+      title={
+        isStaffMember
+          ? `Ficha Completa${memberRoleLabel ? ` — ${memberRoleLabel}` : ''}`
+          : student
+            ? 'Editar Aluno'
+            : 'Cadastrar Novo Aluno'
+      }
+      subtitle="Preencha os dados cadastrais, contato, faixa, graus e vínculo no polo."
       size="xl"
     >
       <form onSubmit={handleSubmit(submitForm)} className="space-y-4">
@@ -224,11 +245,14 @@ export function StudentFormModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Polo *</label>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Polo {isStaffMember ? '(opcional)' : '*'}
+            </label>
             <select
               {...register('poloId')}
               className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
             >
+              {isStaffMember ? <option value="">Sem polo específico / Global</option> : null}
               {polos.map((polo) => (
                 <option key={polo.id} value={polo.id}>
                   {polo.name}
@@ -242,12 +266,13 @@ export function StudentFormModal({
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Professor Responsável *
+              Professor Responsável {isStaffMember ? '(opcional)' : '*'}
             </label>
             <select
               {...register('professorId')}
               className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
             >
+              {isStaffMember ? <option value="">Sem professor vinculado</option> : null}
               {professorOptions.length === 0 ? (
                 <option value="">Sem professor vinculado ao polo</option>
               ) : (
@@ -282,12 +307,12 @@ export function StudentFormModal({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Graus (0 a 4)
+                Graus (0 a {maxStripes})
               </label>
               <input
                 type="number"
                 min={0}
-                max={4}
+                max={maxStripes}
                 {...register('stripes', { valueAsNumber: true })}
                 className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
               />

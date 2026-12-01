@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Award, Calendar, CreditCard, Phone, Ruler, Scale, ShieldAlert, Trash2, UserCheck } from 'lucide-react';
+import { Award, Calendar, CreditCard, Phone, RotateCcw, Ruler, Scale, ShieldAlert, Trash2, UserCheck } from 'lucide-react';
 import { PAYMENT_METHOD_LABELS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { formatBRL } from '../../lib/currency';
@@ -7,10 +7,10 @@ import { formatDateBR, formatDurationSince, formatMonthBR } from '../../lib/date
 import { listStudentAttendances } from '../../services/attendance';
 import { listStudentPayments } from '../../services/payments';
 import { listBeltHistory } from '../../services/students';
-import type { Attendance, BeltHistoryEntry, Payment, Polo, Student } from '../../types/models';
+import type { Attendance, BeltHistoryEntry, Payment, Polo, Student, UserRole } from '../../types/models';
 import { BeltBadge, BeltVisualBar } from '../ui/BeltBadge';
 import { Modal } from '../ui/Modal';
-import { PaymentStatusBadge, StudentStatusBadge } from '../ui/StatusBadge';
+import { PaymentStatusBadge, RoleBadge, StudentStatusBadge } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
 
 interface StudentDetailModalProps {
@@ -19,11 +19,14 @@ interface StudentDetailModalProps {
   student: Student | null;
   poloName: string;
   polos?: Polo[];
+  memberRole?: UserRole | null;
   canManage: boolean;
   canManageFinance: boolean;
   onEdit?: (student: Student) => void;
   onPromote?: (student: Student) => void;
   onQuickPay?: (student: Student) => void;
+  onRestoreHistory?: (student: Student) => Promise<void> | void;
+  restoringHistory?: boolean;
   onDelete?: (student: Student) => void;
 }
 
@@ -32,11 +35,14 @@ export function StudentDetailModal({
   onClose,
   student,
   poloName,
+  memberRole,
   canManage,
   canManageFinance,
   onEdit,
   onPromote,
   onQuickPay,
+  onRestoreHistory,
+  restoringHistory = false,
   onDelete,
 }: StudentDetailModalProps) {
   const { userProfile } = useAuth();
@@ -76,12 +82,19 @@ export function StudentDetailModal({
 
   if (!student) return null;
 
+  const resolvedRole = memberRole ?? student.memberRole ?? null;
+  const isStaff =
+    resolvedRole === 'developer' ||
+    resolvedRole === 'admin' ||
+    resolvedRole === 'professor' ||
+    resolvedRole === 'monitor';
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={student.fullName}
-      subtitle={`${poloName} • Matrícula em ${formatDateBR(student.enrolledAt)}`}
+      subtitle={`${poloName || 'Sem polo vinculado'}${student.enrolledAt ? ` • Cadastro em ${formatDateBR(student.enrolledAt)}` : ''}`}
       size="xl"
     >
       <div className="space-y-5">
@@ -90,15 +103,16 @@ export function StudentDetailModal({
           <div className="flex flex-wrap items-center gap-3">
             <StudentAvatar name={student.fullName} photoUrl={student.photoUrl} size="lg" />
             <div className="flex flex-wrap items-center gap-2">
+              {isStaff && resolvedRole ? <RoleBadge role={resolvedRole} /> : null}
               <StudentStatusBadge status={student.status} />
               <PaymentStatusBadge status={student.paymentStatus} />
               <BeltBadge belt={student.currentBelt} stripes={student.stripes} />
             </div>
           </div>
 
-          {canManage ? (
+          {canManage || onPromote ? (
             <div className="flex flex-wrap gap-2">
-              {onEdit ? (
+              {canManage && onEdit ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -107,7 +121,7 @@ export function StudentDetailModal({
                   }}
                   className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                 >
-                  Editar Dados
+                  Editar Ficha
                 </button>
               ) : null}
               {onPromote ? (
@@ -122,7 +136,19 @@ export function StudentDetailModal({
                   Graduar
                 </button>
               ) : null}
-              {canManageFinance && onQuickPay ? (
+              {canManage && onRestoreHistory ? (
+                <button
+                  type="button"
+                  disabled={restoringHistory}
+                  onClick={() => onRestoreHistory(student)}
+                  title="Busca graduações, presenças e dados remanescentes no Firestore"
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                >
+                  <RotateCcw className={`h-3.5 w-3.5 ${restoringHistory ? 'animate-spin' : ''}`} />
+                  {restoringHistory ? 'Restaurando...' : 'Restaurar Histórico'}
+                </button>
+              ) : null}
+              {canManage && canManageFinance && onQuickPay ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -176,7 +202,7 @@ export function StudentDetailModal({
         <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm sm:grid-cols-2">
           <div className="flex items-center gap-2 text-slate-700">
             <Phone className="h-4 w-4 text-slate-400" />
-            <span>{student.phone}</span>
+            <span>{student.phone || 'Telefone não informado'}</span>
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <UserCheck className="h-4 w-4 text-slate-400" />
@@ -184,11 +210,13 @@ export function StudentDetailModal({
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <Calendar className="h-4 w-4 text-slate-400" />
-            <span>Nasc.: {formatDateBR(student.birthDate)}</span>
+            <span>
+              Nasc.: {student.birthDate ? formatDateBR(student.birthDate) : 'Não informada'}
+            </span>
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <ShieldAlert className="h-4 w-4 text-slate-400" />
-            <span>Emergência: {student.emergencyContact}</span>
+            <span>Emergência: {student.emergencyContact || 'Não informado'}</span>
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <Scale className="h-4 w-4 text-slate-400" />

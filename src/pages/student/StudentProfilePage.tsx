@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Camera, Ruler, Save, Scale, Trash2, UserCircle } from 'lucide-react';
+import {
+  Calendar,
+  Camera,
+  Phone,
+  Ruler,
+  Save,
+  Scale,
+  ShieldAlert,
+  Trash2,
+  UserCircle,
+} from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { compressAvatarImage } from '../../lib/avatar';
-import { formatDateBR } from '../../lib/dates';
+import { formatDateBR, formatDurationSince } from '../../lib/dates';
 import {
   studentSelfProfileSchema,
   type StudentSelfProfileFormValues,
@@ -13,7 +24,7 @@ import { getStudentByUidOrEmail, updateStudentSelfProfile } from '../../services
 import { updateUserPhoto } from '../../services/users';
 import type { Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
-import { BeltBadge } from '../../components/ui/BeltBadge';
+import { BeltBadge, BeltVisualBar } from '../../components/ui/BeltBadge';
 import { RoleBadge } from '../../components/ui/StatusBadge';
 import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
@@ -61,6 +72,9 @@ export function StudentProfilePage() {
   } = useForm<StudentSelfProfileFormValues>({
     resolver: zodResolver(studentSelfProfileSchema),
     defaultValues: {
+      phone: activeStudent?.phone ?? '',
+      birthDate: activeStudent?.birthDate ?? '',
+      emergencyContact: activeStudent?.emergencyContact ?? '',
       weightKg:
         activeStudent?.weightKg !== null && activeStudent?.weightKg !== undefined
           ? String(activeStudent.weightKg)
@@ -77,6 +91,9 @@ export function StudentProfilePage() {
     setPhotoUrl(resolvedPhoto);
     if (activeStudent) {
       reset({
+        phone: activeStudent.phone ?? '',
+        birthDate: activeStudent.birthDate ?? '',
+        emergencyContact: activeStudent.emergencyContact ?? '',
         weightKg:
           activeStudent.weightKg !== null && activeStudent.weightKg !== undefined
             ? String(activeStudent.weightKg)
@@ -92,6 +109,9 @@ export function StudentProfilePage() {
     userProfile?.photoUrl,
     activeStudent?.id,
     activeStudent?.photoUrl,
+    activeStudent?.phone,
+    activeStudent?.birthDate,
+    activeStudent?.emergencyContact,
     activeStudent?.weightKg,
     activeStudent?.heightCm,
     reset,
@@ -136,6 +156,9 @@ export function StudentProfilePage() {
     const heightNumber = values.heightCm.trim()
       ? Math.round(Number(values.heightCm.replace(',', '.')))
       : null;
+    const trimmedPhone = values.phone.trim();
+    const trimmedBirthDate = values.birthDate.trim();
+    const trimmedEmergency = values.emergencyContact.trim();
 
     try {
       await updateUserPhoto(userProfile.uid, photoUrl);
@@ -144,13 +167,24 @@ export function StudentProfilePage() {
           photoUrl,
           weightKg: weightNumber,
           heightCm: heightNumber,
+          phone: trimmedPhone,
+          birthDate: trimmedBirthDate,
+          emergencyContact: trimmedEmergency,
         });
         if (studentProfile) {
           await refreshStudentProfile();
         } else {
           setLinkedStudent((prev) =>
             prev
-              ? { ...prev, photoUrl, weightKg: weightNumber, heightCm: heightNumber }
+              ? {
+                  ...prev,
+                  photoUrl,
+                  weightKg: weightNumber,
+                  heightCm: heightNumber,
+                  phone: trimmedPhone,
+                  birthDate: trimmedBirthDate,
+                  emergencyContact: trimmedEmergency,
+                }
               : prev,
           );
         }
@@ -242,99 +276,238 @@ export function StudentProfilePage() {
       title="Meu Perfil"
       subtitle={
         activeStudent
-          ? 'Foto de identificação, peso e altura'
+          ? 'Foto, contato, graduação, peso e altura'
           : 'Gerencie sua foto de perfil e visualize os dados da sua conta'
       }
     >
       <div className="mx-auto max-w-2xl space-y-5">
         {activeStudent ? (
-          <form onSubmit={handleSubmit(handleSaveStudentAndUser)} className="space-y-5">
-            {photoSection}
-
-            {/* Peso e Altura */}
+          <>
+            {/* Graduação & Frequência */}
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
-              <div className="mb-4 flex items-center gap-2">
-                <UserCircle className="h-5 w-5 text-[#C81E1E]" />
-                <h2 className="text-base font-bold text-slate-900">Medidas Corporais</h2>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="weightKg"
-                    className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
-                  >
-                    <Scale className="h-3.5 w-3.5 text-slate-500" />
-                    Peso (kg)
-                  </label>
-                  <input
-                    id="weightKg"
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="Ex.: 75.5"
-                    {...register('weightKg')}
-                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900">Minha Graduação</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <RoleBadge role={userProfile.role} />
+                  <BeltBadge
+                    belt={activeStudent.currentBelt}
+                    stripes={activeStudent.stripes}
+                    compact
                   />
-                  {errors.weightKg ? (
-                    <p className="mt-1 text-xs font-medium text-[#C81E1E]">
-                      {errors.weightKg.message}
+                </div>
+              </div>
+              <BeltVisualBar
+                belt={activeStudent.currentBelt}
+                stripes={activeStudent.stripes}
+              />
+              <div className="mt-4 grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] font-semibold text-slate-500 uppercase">
+                    Última Graduação
+                  </p>
+                  <p className="tabular-nums mt-1 text-xs font-bold text-slate-900 sm:text-sm">
+                    {activeStudent.currentBeltDate
+                      ? formatDateBR(activeStudent.currentBeltDate)
+                      : '—'}
+                  </p>
+                  {activeStudent.currentBeltDate ? (
+                    <p className="text-[11px] text-slate-500">
+                      {formatDurationSince(activeStudent.currentBeltDate)}
                     </p>
                   ) : null}
                 </div>
-
-                <div>
-                  <label
-                    htmlFor="heightCm"
-                    className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
-                  >
-                    <Ruler className="h-3.5 w-3.5 text-slate-500" />
-                    Altura (cm)
-                  </label>
-                  <input
-                    id="heightCm"
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="Ex.: 175"
-                    {...register('heightCm')}
-                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
-                  />
-                  {errors.heightCm ? (
-                    <p className="mt-1 text-xs font-medium text-[#C81E1E]">
-                      {errors.heightCm.message}
-                    </p>
-                  ) : null}
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] font-semibold text-slate-500 uppercase">
+                    Aulas na Faixa
+                  </p>
+                  <p className="tabular-nums mt-1 text-lg font-extrabold text-slate-900">
+                    {activeStudent.classesSinceLastBelt}
+                  </p>
                 </div>
-              </div>
-
-              {bmi !== null && Number.isFinite(bmi) ? (
-                <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-                  IMC estimado:{' '}
-                  <strong className="tabular-nums text-slate-900">{bmi.toFixed(1)}</strong>{' '}
-                  (informativo para acompanhamento de categoria de peso).
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-[11px] font-semibold text-slate-500 uppercase">
+                    Total de Aulas
+                  </p>
+                  <p className="tabular-nums mt-1 text-lg font-extrabold text-slate-900">
+                    {activeStudent.totalClasses}
+                  </p>
                 </div>
-              ) : null}
-
-              <div className="mt-5 flex justify-end">
-                <button
-                  type="submit"
-                  disabled={isSubmitting || processingPhoto}
-                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#9B1C1C] disabled:opacity-60 sm:w-auto"
-                >
-                  <Save className="h-4 w-4" />
-                  {isSubmitting ? 'Salvando...' : 'Salvar Perfil'}
-                </button>
               </div>
             </section>
-          </form>
+
+            <form onSubmit={handleSubmit(handleSaveStudentAndUser)} className="space-y-5">
+              {photoSection}
+
+              {/* Contato e Dados Pessoais */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
+                <div className="mb-4 flex items-center gap-2">
+                  <UserCircle className="h-5 w-5 text-[#C81E1E]" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Contato e Medidas Corporais
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="phone"
+                      className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-slate-500" />
+                      Telefone / WhatsApp
+                    </label>
+                    <input
+                      id="phone"
+                      type="text"
+                      placeholder="(11) 99999-0000"
+                      {...register('phone')}
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+                    />
+                    {errors.phone ? (
+                      <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                        {errors.phone.message}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="birthDate"
+                      className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <Calendar className="h-3.5 w-3.5 text-slate-500" />
+                      Data de Nascimento
+                    </label>
+                    <input
+                      id="birthDate"
+                      type="date"
+                      {...register('birthDate')}
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
+                    />
+                    {errors.birthDate ? (
+                      <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                        {errors.birthDate.message}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="emergencyContact"
+                      className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5 text-slate-500" />
+                      Contato de Emergência
+                    </label>
+                    <input
+                      id="emergencyContact"
+                      type="text"
+                      placeholder="Nome e telefone de um familiar ou responsável"
+                      {...register('emergencyContact')}
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+                    />
+                    {errors.emergencyContact ? (
+                      <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                        {errors.emergencyContact.message}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="weightKg"
+                      className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <Scale className="h-3.5 w-3.5 text-slate-500" />
+                      Peso (kg)
+                    </label>
+                    <input
+                      id="weightKg"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Ex.: 75.5"
+                      {...register('weightKg')}
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+                    />
+                    {errors.weightKg ? (
+                      <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                        {errors.weightKg.message}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="heightCm"
+                      className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <Ruler className="h-3.5 w-3.5 text-slate-500" />
+                      Altura (cm)
+                    </label>
+                    <input
+                      id="heightCm"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="Ex.: 175"
+                      {...register('heightCm')}
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+                    />
+                    {errors.heightCm ? (
+                      <p className="mt-1 text-xs font-medium text-[#C81E1E]">
+                        {errors.heightCm.message}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+
+                {bmi !== null && Number.isFinite(bmi) ? (
+                  <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                    IMC estimado:{' '}
+                    <strong className="tabular-nums text-slate-900">{bmi.toFixed(1)}</strong>{' '}
+                    (informativo para acompanhamento de categoria de peso).
+                  </div>
+                ) : null}
+
+                <div className="mt-5 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isSubmitting || processingPhoto}
+                    className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#9B1C1C] disabled:opacity-60 sm:w-auto"
+                  >
+                    <Save className="h-4 w-4" />
+                    {isSubmitting ? 'Salvando...' : 'Salvar Perfil'}
+                  </button>
+                </div>
+              </section>
+            </form>
+          </>
         ) : (
-          photoSection
+          <>
+            {photoSection}
+            <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+              <p className="font-semibold">Ficha de graduação e contato ainda não preenchida</p>
+              <p className="mt-1 leading-relaxed">
+                {userProfile.role === 'admin' || userProfile.role === 'developer'
+                  ? 'Acesse Usuários & Cargos e clique em "Preencher ficha" no seu nome para cadastrar faixa, graus e telefone.'
+                  : 'Solicite ao administrador ou professor que preencha sua ficha completa (faixa, graus e contato) em Usuários & Cargos.'}
+              </p>
+              {userProfile.role === 'admin' || userProfile.role === 'developer' ? (
+                <Link
+                  to="/admin/professores"
+                  className="mt-2.5 inline-flex items-center rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800"
+                >
+                  Ir para Usuários & Cargos
+                </Link>
+              ) : null}
+            </section>
+          </>
         )}
 
         {/* Resumo somente leitura */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900">
-              {activeStudent ? 'Dados da Matrícula' : 'Dados da Conta'}
+              {activeStudent ? 'Dados da Ficha' : 'Dados da Conta'}
             </h2>
             <div className="flex flex-wrap items-center gap-2">
               <RoleBadge role={userProfile.role} />
@@ -353,10 +526,11 @@ export function StudentProfilePage() {
             {activeStudent ? (
               <>
                 <p>
-                  <strong>Telefone:</strong> {activeStudent.phone}
+                  <strong>Telefone:</strong> {activeStudent.phone || 'Não informado'}
                 </p>
                 <p>
-                  <strong>Matriculado em:</strong> {formatDateBR(activeStudent.enrolledAt)}
+                  <strong>Cadastro em:</strong>{' '}
+                  {activeStudent.enrolledAt ? formatDateBR(activeStudent.enrolledAt) : '—'}
                 </p>
               </>
             ) : null}

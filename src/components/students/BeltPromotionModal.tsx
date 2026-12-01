@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { BELT_OPTIONS } from '../../config/brand';
+import { BELT_OPTIONS, getMaxStripesForBelt } from '../../config/brand';
 import { getTodayDateString } from '../../lib/dates';
 import { beltPromotionSchema, type BeltPromotionValues } from '../../schemas/student';
 import type { Student } from '../../types/models';
@@ -23,6 +23,8 @@ export function BeltPromotionModal({
   const {
     register,
     handleSubmit,
+    watch,
+    setValue,
     reset,
     formState: { errors, isSubmitting },
   } = useForm<BeltPromotionValues>({
@@ -38,14 +40,25 @@ export function BeltPromotionModal({
 
   useEffect(() => {
     if (!open || !student) return;
+    const maxForBelt = getMaxStripesForBelt(student.currentBelt);
     reset({
       belt: student.currentBelt,
-      stripes: Math.min(4, student.stripes + 1),
+      stripes: Math.min(maxForBelt, student.stripes + 1),
       date: getTodayDateString(),
       resetClassesCounter: false,
       notes: '',
     });
   }, [open, student, reset]);
+
+  const watchedBelt = watch('belt');
+  const maxStripes = getMaxStripesForBelt(watchedBelt);
+
+  useEffect(() => {
+    const currentStripes = watch('stripes');
+    if (Number.isFinite(currentStripes) && currentStripes > maxStripes) {
+      setValue('stripes', maxStripes);
+    }
+  }, [maxStripes, setValue, watch]);
 
   if (!student) return null;
 
@@ -59,7 +72,7 @@ export function BeltPromotionModal({
       open={open}
       onClose={onClose}
       title="Registrar Graduação"
-      subtitle={`Aluno: ${student.fullName}`}
+      subtitle={`Integrante: ${student.fullName}`}
       size="md"
     >
       <form onSubmit={handleSubmit(submitForm)} className="space-y-4">
@@ -79,11 +92,13 @@ export function BeltPromotionModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">Graus (0 a 4)</label>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Graus (0 a {maxStripes})
+            </label>
             <input
               type="number"
               min={0}
-              max={4}
+              max={maxStripes}
               {...register('stripes', { valueAsNumber: true })}
               className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
             />
