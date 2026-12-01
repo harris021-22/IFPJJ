@@ -1,0 +1,317 @@
+import { useMemo, useState, type ReactNode } from 'react';
+import { NavLink, useNavigate } from 'react-router-dom';
+import {
+  Award,
+  BarChart3,
+  Building2,
+  CalendarClock,
+  CheckCircle2,
+  CreditCard,
+  History,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  QrCode,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { BRAND } from '../../config/brand';
+import { useAuth } from '../../contexts/AuthContext';
+import type { Polo, UserRole } from '../../types/models';
+import { RoleBadge } from '../ui/StatusBadge';
+import { InstallPwaBanner } from './InstallPwaBanner';
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+}
+
+function getNavItems(role: UserRole): NavItem[] {
+  if (role === 'developer' || role === 'admin') {
+    return [
+      { to: '/admin', label: 'Painel Central', icon: LayoutDashboard },
+      { to: '/admin/polos', label: 'Polos', icon: Building2 },
+      { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
+      { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+      { to: '/professor/horarios', label: 'Horários', icon: CalendarClock },
+      { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
+      { to: '/admin/professores', label: 'Usuários & Cargos', icon: ShieldCheck },
+      { to: '/admin/alunos', label: 'Todos os Alunos', icon: Users },
+      { to: '/admin/analise', label: 'Análise', icon: BarChart3 },
+      { to: '/admin/financeiro', label: 'Financeiro', icon: CreditCard },
+    ];
+  }
+
+  if (role === 'professor') {
+    return [
+      { to: '/professor', label: 'Alunos do Polo', icon: Users },
+      { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
+      { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+      { to: '/professor/horarios', label: 'Horários', icon: CalendarClock },
+      { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
+      { to: '/professor/monitores', label: 'Monitores', icon: ShieldCheck },
+      { to: '/professor/financeiro', label: 'Financeiro', icon: CreditCard },
+    ];
+  }
+
+  if (role === 'monitor') {
+    return [
+      { to: '/professor', label: 'Alunos do Polo', icon: Users },
+      { to: '/professor/qrcode', label: 'Presença & QR', icon: QrCode },
+      { to: '/equipe/checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+    ];
+  }
+
+  return [
+    { to: '/aluno', label: 'Início', icon: Award },
+    { to: '/aluno/checkin', label: 'Check-in', icon: QrCode },
+    { to: '/aluno/historico', label: 'Histórico', icon: History },
+  ];
+}
+
+interface AppShellProps {
+  title: string;
+  subtitle?: string;
+  polos?: Polo[];
+  selectedPoloId?: string;
+  onSelectPolo?: (poloId: string) => void;
+  actions?: ReactNode;
+  children: ReactNode;
+}
+
+export function AppShell({
+  title,
+  subtitle,
+  polos,
+  selectedPoloId,
+  onSelectPolo,
+  actions,
+  children,
+}: AppShellProps) {
+  const { userProfile, logout } = useAuth();
+  const navigate = useNavigate();
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  const navItems = useMemo(
+    () => (userProfile ? getNavItems(userProfile.role) : []),
+    [userProfile],
+  );
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login');
+  };
+
+  if (!userProfile) return null;
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] text-slate-900">
+      {/* Sidebar Desktop */}
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-800 bg-[#0F172A] text-slate-100 lg:flex">
+        <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-4">
+          <img
+            src="/icons/logo.png"
+            alt={BRAND.shortName}
+            className="h-10 w-10 rounded-full bg-white object-contain p-0.5 shadow-sm"
+          />
+          <div className="min-w-0">
+            <p className="text-base font-extrabold tracking-tight text-white">{BRAND.shortName}</p>
+            <p className="truncate text-[11px] font-medium text-slate-400">Rede de Jiu-Jitsu</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Menu principal">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === '/admin' || item.to === '/professor' || item.to === '/aluno'}
+                className={({ isActive }) =>
+                  `flex min-h-11 items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors ${
+                    isActive
+                      ? 'bg-[#C81E1E] text-white'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`
+                }
+              >
+                <Icon className="h-4.5 w-4.5 shrink-0" />
+                <span>{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-800 p-4">
+          <div className="mb-3">
+            <p className="truncate text-sm font-semibold text-white">{userProfile.name}</p>
+            <p className="truncate text-xs text-slate-400">{userProfile.email}</p>
+            <div className="mt-2">
+              <RoleBadge role={userProfile.role} />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/70 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 hover:text-white"
+          >
+            <LogOut className="h-4 w-4" />
+            Sair da conta
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Header */}
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
+            aria-label="Abrir menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-extrabold text-slate-900">{BRAND.shortName}</p>
+            <p className="truncate text-xs text-slate-500">{title}</p>
+          </div>
+        </div>
+        <RoleBadge role={userProfile.role} />
+      </header>
+
+      {/* Mobile Drawer */}
+      {mobileDrawerOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex bg-slate-950/60 lg:hidden"
+          onClick={() => setMobileDrawerOpen(false)}
+        >
+          <div
+            className="flex h-full w-72 flex-col bg-[#0F172A] text-slate-100 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-4">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/icons/logo.png"
+                  alt={BRAND.shortName}
+                  className="h-9 w-9 rounded-full bg-white object-contain p-0.5"
+                />
+                <span className="text-base font-extrabold text-white">{BRAND.shortName}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+                aria-label="Fechar menu"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 px-3 py-4">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to === '/admin' || item.to === '/professor' || item.to === '/aluno'}
+                    onClick={() => setMobileDrawerOpen(false)}
+                    className={({ isActive }) =>
+                      `flex min-h-11 items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold ${
+                        isActive
+                          ? 'bg-[#C81E1E] text-white'
+                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`
+                    }
+                  >
+                    <Icon className="h-4.5 w-4.5" />
+                    <span>{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </nav>
+            <div className="border-t border-slate-800 p-4">
+              <p className="truncate text-sm font-semibold text-white">{userProfile.name}</p>
+              <p className="mb-3 truncate text-xs text-slate-400">{userProfile.email}</p>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white"
+              >
+                <LogOut className="h-4 w-4" />
+                Sair da conta
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Main Content */}
+      <div className="pb-24 lg:pl-64 lg:pb-10">
+        <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
+          <InstallPwaBanner />
+
+          {/* Page Header */}
+          <div className="mb-6 flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h1 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
+                {title}
+              </h1>
+              {subtitle ? <p className="mt-1 text-sm text-slate-500">{subtitle}</p> : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {polos && polos.length > 1 && onSelectPolo ? (
+                <select
+                  value={selectedPoloId ?? ''}
+                  onChange={(e) => onSelectPolo(e.target.value)}
+                  className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
+                  aria-label="Selecionar polo"
+                >
+                  {polos.map((polo) => (
+                    <option key={polo.id} value={polo.id}>
+                      {polo.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              {actions}
+            </div>
+          </div>
+
+          {children}
+        </div>
+      </div>
+
+      {/* Bottom Tab Bar on Mobile */}
+      <nav
+        className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-around border-t border-slate-200 bg-white px-1 py-1.5 lg:hidden"
+        aria-label="Navegação rápida"
+      >
+        {navItems.slice(0, 5).map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.to === '/admin' || item.to === '/professor' || item.to === '/aluno'}
+              className={({ isActive }) =>
+                `flex min-h-11 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-semibold transition-colors ${
+                  isActive ? 'text-[#C81E1E]' : 'text-slate-500 hover:text-slate-900'
+                }`
+              }
+            >
+              <Icon className="h-5 w-5" />
+              <span className="max-w-[74px] truncate">{item.label.split(' ')[0]}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}

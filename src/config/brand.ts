@@ -1,0 +1,124 @@
+import type { BeltColor, PaymentMethod, UserRole } from '../types/models';
+
+export const BRAND = {
+  shortName: 'IFPJJ',
+  fullName: 'IFPJJ — Rede de Jiu-Jitsu',
+  tagline: 'Gestão de Polos, Tatame e Graduações',
+  defaultMonthlyFee: 180,
+} as const;
+
+export interface BeltMeta {
+  value: BeltColor;
+  label: string;
+  bgHex: string;
+  textHex: string;
+  borderHex: string;
+  tipHex: string;
+  maxStripes: number;
+}
+
+export const BELT_OPTIONS: BeltMeta[] = [
+  {
+    value: 'branca',
+    label: 'Faixa Branca',
+    bgHex: '#F8FAFC',
+    textHex: '#0F172A',
+    borderHex: '#CBD5E1',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'cinza',
+    label: 'Faixa Cinza',
+    bgHex: '#94A3B8',
+    textHex: '#FFFFFF',
+    borderHex: '#64748B',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'amarela',
+    label: 'Faixa Amarela',
+    bgHex: '#FACC15',
+    textHex: '#0F172A',
+    borderHex: '#CA8A04',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'laranja',
+    label: 'Faixa Laranja',
+    bgHex: '#F97316',
+    textHex: '#FFFFFF',
+    borderHex: '#C2410C',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'verde',
+    label: 'Faixa Verde',
+    bgHex: '#16A34A',
+    textHex: '#FFFFFF',
+    borderHex: '#15803D',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'azul',
+    label: 'Faixa Azul',
+    bgHex: '#1D4ED8',
+    textHex: '#FFFFFF',
+    borderHex: '#1E40AF',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'roxa',
+    label: 'Faixa Roxa',
+    bgHex: '#7E22CE',
+    textHex: '#FFFFFF',
+    borderHex: '#6B21A8',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'marrom',
+    label: 'Faixa Marrom',
+    bgHex: '#78350F',
+    textHex: '#FFFFFF',
+    borderHex: '#451A03',
+    tipHex: '#0F172A',
+    maxStripes: 4,
+  },
+  {
+    value: 'preta',
+    label: 'Faixa Preta',
+    bgHex: '#0F172A',
+    textHex: '#FFFFFF',
+    borderHex: '#020617',
+    tipHex: '#C81E1E',
+    maxStripes: 4,
+  },
+];
+
+export const BELT_MAP: Record<BeltColor, BeltMeta> = BELT_OPTIONS.reduce(
+  (acc, item) => {
+    acc[item.value] = item;
+    return acc;
+  },
+  {} as Record<BeltColor, BeltMeta>,
+);
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  developer: 'Desenvolvedor',
+  admin: 'Administrador',
+  professor: 'Professor Faixa Preta',
+  monitor: 'Monitor',
+  aluno: 'Aluno',
+};
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  pix: 'Pix',
+  cartao: 'Cartão',
+  dinheiro: 'Dinheiro',
+};

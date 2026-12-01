@@ -1,0 +1,441 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ArrowLeft,
+  CalendarClock,
+  CheckCircle2,
+  Clock,
+  QrCode,
+  RotateCcw,
+  Send,
+  XCircle,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { formatDateBR, getTodayDateString } from '../../lib/dates';
+import {
+  formatDaysOfWeek,
+  formatScheduleTimeRange,
+  getScheduleWindowInfo,
+  getTodaySchedules,
+  WEEKDAYS,
+} from '../../lib/schedules';
+import {
+  performQrCheckIn,
+  submitStudentCheckInRequest,
+  subscribeStudentTodayCheckInRequest,
+} from '../../services/attendance';
+import { subscribeClassSchedulesByPolo } from '../../services/schedules';
+import type { CheckInRequest, ClassSchedule } from '../../types/models';
+import { AppShell } from '../../components/layout/AppShell';
+import { QrScanner } from '../../components/qr/QrScanner';
+import { CardSkeleton } from '../../components/ui/Skeleton';
+import { useToast } from '../../components/ui/Toast';
+
+type CheckInTab = 'aula' | 'qr';
+
+type ScanState =
+  | { status: 'scanning' }
+  | { status: 'processing' }
+  | { status: 'success'; date: string }
+  | { status: 'error'; message: string };
+
+export function StudentCheckInPage() {
+  const { user, studentProfile, refreshStudentProfile } = useAuth();
+  const { showToast } = useToast();
+
+  const [activeTab, setActiveTab] = useState<CheckInTab>('aula');
+  const [scanState, setScanState] = useState<ScanState>({ status: 'scanning' });
+  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
+  const [loadingSchedules, setLoadingSchedules] = useState(true);
+  const [todayRequest, setTodayRequest] = useState<CheckInRequest | null>(null);
+  const [submittingScheduleId, setSubmittingScheduleId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => new Date());
+  const refreshedDateRef = useRef<string | null>(null);
+
+  const today = getTodayDateString(now);
+  const alreadyCheckedIn =
+    studentProfile?.lastCheckInDate === today || todayRequest?.status === 'aprovado';
+
+  // Atualiza o relógio a cada 30s para abrir/fechar janelas de aula automaticamente
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Carrega horários do polo e acompanha o pedido de check-in de hoje em tempo real
+  useEffect(() => {
+    if (!studentProfile?.poloId) {
+      setLoadingSchedules(false);
+      return;
+    }
+
+    setLoadingSchedules(true);
+    const unsubSchedules = subscribeClassSchedulesByPolo(
+      studentProfile.poloId,
+      (list) => {
+        setSchedules(list.filter((s) => s.active));
+        setLoadingSchedules(false);
+      },
+      () => {
+        setLoadingSchedules(false);
+      },
+    );
+
+    const unsubRequest = subscribeStudentTodayCheckInRequest(
+      studentProfile.id,
+      today,
+      (req) => {
+        setTodayRequest(req);
+        if (
+          req?.status === 'aprovado' &&
+          studentProfile.lastCheckInDate !== today &&
+          refreshedDateRef.current !== today
+        ) {
+          refreshedDateRef.current = today;
+          void refreshStudentProfile();
+        }
+      },
+      () => {
+        // Silencia erro transitório
+      },
+    );
+
+    return () => {
+      unsubSchedules();
+      unsubRequest();
+    };
+  }, [studentProfile?.id, studentProfile?.poloId, studentProfile?.lastCheckInDate, today, refreshStudentProfile]);
+
+  const todaySchedules = useMemo(() => getTodaySchedules(schedules, now), [schedules, now]);
+  const todayWeekdayName = WEEKDAYS.find((w) => w.value === now.getDay())?.full ?? '';
+
+  const handleRequestClassCheckIn = async (schedule: ClassSchedule) => {
+    if (!user || !studentProfile) return;
+    setSubmittingScheduleId(schedule.id);
+    try {
+      await submitStudentCheckInRequest({
+        student: studentProfile,
+        userUid: user.uid,
+        schedule,
+      });
+      showToast('Check-in enviado para aprovação do professor!', 'success');
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Não foi possível enviar o check-in. Tente novamente.';
+      showToast(message, 'error');
+    } finally {
+      setSubmittingScheduleId(null);
+    }
+  };
+
+  const handleScanSuccess = useCallback(
+    async (rawQrText: string) => {
+      if (!user || !studentProfile) return;
+      setScanState({ status: 'processing' });
+      try {
+        const result = await performQrCheckIn({
+          student: studentProfile,
+          userUid: user.uid,
+          rawQrText,
+        });
+        await refreshStudentProfile();
+        setScanState({ status: 'success', date: result.date });
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível validar o QR Code. Tente novamente.';
+        setScanState({ status: 'error', message });
+      }
+    },
+    [user, studentProfile, refreshStudentProfile],
+  );
+
+  if (!studentProfile) return null;
+
+  return (
+    <AppShell
+      title="Check-in no Tatame"
+      subtitle="Escolha entre enviar check-in na aula para aprovação ou ler o QR Code diário."
+      actions={
+        <Link
+          to="/aluno"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Voltar
+        </Link>
+      }
+    >
+      <div className="mx-auto max-w-xl space-y-5">
+        {alreadyCheckedIn && scanState.status !== 'success' ? (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
+            <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
+            <h2 className="mt-3 text-lg font-extrabold text-emerald-900">
+              Presença de hoje confirmada!
+            </h2>
+            <p className="mt-1 text-sm text-emerald-800">
+              {todayRequest?.status === 'aprovado'
+                ? `Seu check-in na aula "${todayRequest.scheduleTitle}" (${todayRequest.scheduleTime}) foi aprovado pelo professor em ${formatDateBR(today)}.`
+                : `Você já realizou seu check-in em ${formatDateBR(today)}.`}
+            </p>
+            <Link
+              to="/aluno"
+              className="mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
+            >
+              Voltar para o Início
+            </Link>
+          </div>
+        ) : scanState.status === 'success' ? (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
+            <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
+            <h2 className="mt-3 text-lg font-extrabold text-emerald-900">Check-in Confirmado!</h2>
+            <p className="mt-1 text-sm text-emerald-800">
+              Presença registrada via QR Code em {formatDateBR(scanState.date)}. Seu contador de
+              aulas foi atualizado automaticamente.
+            </p>
+            <Link
+              to="/aluno"
+              className="mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
+            >
+              Ver Minha Graduação
+            </Link>
+          </div>
+        ) : (
+          <>
+            {/* Seletor das duas opções de check-in */}
+            <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+              <button
+                type="button"
+                onClick={() => setActiveTab('aula')}
+                className={`flex min-h-12 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold transition-colors ${
+                  activeTab === 'aula'
+                    ? 'bg-[#C81E1E] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <CalendarClock className="h-4.5 w-4.5 shrink-0" />
+                <span>Check-in na Aula</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('qr')}
+                className={`flex min-h-12 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold transition-colors ${
+                  activeTab === 'qr'
+                    ? 'bg-[#0F172A] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <QrCode className="h-4.5 w-4.5 shrink-0" />
+                <span>Ler QR Code</span>
+              </button>
+            </div>
+
+            {activeTab === 'aula' ? (
+              <div className="space-y-4">
+                {todayRequest?.status === 'pendente' ? (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
+                    <Clock className="mx-auto h-11 w-11 text-amber-600" />
+                    <h2 className="mt-3 text-lg font-extrabold text-amber-950">
+                      Check-in enviado! Aguardando aprovação
+                    </h2>
+                    <p className="mt-1.5 text-sm text-amber-900">
+                      Você solicitou presença na aula <strong>{todayRequest.scheduleTitle}</strong>{' '}
+                      ({todayRequest.scheduleTime}). Assim que o professor aprovar, sua frequência
+                      será atualizada automaticamente.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('qr')}
+                      className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-amber-300 bg-white px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                    >
+                      <QrCode className="h-4 w-4" />
+                      Ou confirmar na hora via QR Code
+                    </button>
+                  </div>
+                ) : todayRequest?.status === 'recusado' ? (
+                  <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center">
+                    <XCircle className="mx-auto h-11 w-11 text-[#C81E1E]" />
+                    <h2 className="mt-3 text-lg font-extrabold text-red-900">
+                      Check-in recusado pelo professor
+                    </h2>
+                    <p className="mt-1.5 text-sm text-red-800">
+                      Sua solicitação para a aula <strong>{todayRequest.scheduleTitle}</strong> (
+                      {todayRequest.scheduleTime}) não foi aprovada. Se você está no tatame, fale
+                      com o professor ou leia o QR Code diário.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('qr')}
+                      className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+                    >
+                      <QrCode className="h-4 w-4" />
+                      Usar QR Code
+                    </button>
+                  </div>
+                ) : loadingSchedules ? (
+                  <CardSkeleton rows={3} />
+                ) : (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                    <div className="mb-4 flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div>
+                        <h2 className="text-base font-bold text-slate-900">
+                          Aulas de Hoje ({todayWeekdayName})
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          {formatDateBR(today)} • Liberado 30 min antes até 30 min após a aula
+                        </p>
+                      </div>
+                    </div>
+
+                    {todaySchedules.length === 0 ? (
+                      <div className="rounded-xl border border-slate-100 bg-slate-50 p-5 text-center">
+                        <p className="text-sm font-semibold text-slate-800">
+                          {schedules.length === 0
+                            ? 'Seu professor ainda não cadastrou os horários de aula deste polo.'
+                            : `Nenhuma aula programada para ${todayWeekdayName.toLowerCase()}.`}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Se houver treino hoje, você ainda pode registrar sua presença lendo o QR
+                          Code do professor.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('qr')}
+                          className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                        >
+                          <QrCode className="h-4 w-4" />
+                          Ir para o QR Code
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {todaySchedules.map((sch) => {
+                          const win = getScheduleWindowInfo(sch, now);
+                          const isOpen = win.state === 'open';
+                          const isBusy = submittingScheduleId === sch.id;
+
+                          return (
+                            <div
+                              key={sch.id}
+                              className={`flex flex-col justify-between gap-3 rounded-xl border p-4 sm:flex-row sm:items-center ${
+                                isOpen
+                                  ? 'border-emerald-200 bg-emerald-50/40'
+                                  : 'border-slate-200 bg-slate-50/70'
+                              }`}
+                            >
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="text-sm font-extrabold text-slate-900">
+                                    {sch.title}
+                                  </h3>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                                      win.state === 'open'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : win.state === 'upcoming'
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {win.state === 'open'
+                                      ? 'Aberta agora'
+                                      : win.state === 'upcoming'
+                                        ? `Abre às ${win.opensAt}`
+                                        : 'Encerrada'}
+                                  </span>
+                                </div>
+                                <p className="tabular-nums mt-1 flex items-center gap-1.5 text-sm font-bold text-slate-700">
+                                  <Clock className="h-3.5 w-3.5 text-[#C81E1E]" />
+                                  {formatScheduleTimeRange(sch)}
+                                </p>
+                                <p className="mt-0.5 text-xs text-slate-500">
+                                  Prof. {sch.professorName}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={!isOpen || Boolean(submittingScheduleId)}
+                                onClick={() => handleRequestClassCheckIn(sch)}
+                                className={`inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition-colors ${
+                                  isOpen
+                                    ? 'bg-[#C81E1E] text-white hover:bg-[#9B1C1C] disabled:opacity-60'
+                                    : 'cursor-not-allowed border border-slate-200 bg-white text-slate-400'
+                                }`}
+                              >
+                                <Send className="h-4 w-4" />
+                                {isBusy
+                                  ? 'Enviando...'
+                                  : win.state === 'open'
+                                    ? 'Fazer Check-in'
+                                    : win.state === 'upcoming'
+                                      ? 'Aguardando horário'
+                                      : 'Encerrada'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Grade semanal completa do polo */}
+                {schedules.length > 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                    <h3 className="text-sm font-bold text-slate-900">Grade Semanal do Polo</h3>
+                    <div className="mt-3 space-y-2">
+                      {schedules.map((sch) => (
+                        <div
+                          key={sch.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-900">{sch.title}</p>
+                            <p className="text-slate-500">{formatDaysOfWeek(sch.daysOfWeek)}</p>
+                          </div>
+                          <span className="tabular-nums rounded-lg bg-white px-2.5 py-1 font-bold text-slate-800 shadow-2xs">
+                            {formatScheduleTimeRange(sch)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : scanState.status === 'error' ? (
+              <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center">
+                <XCircle className="mx-auto h-12 w-12 text-[#C81E1E]" />
+                <h2 className="mt-3 text-lg font-extrabold text-red-900">
+                  Não foi possível registrar
+                </h2>
+                <p className="mt-1 text-sm text-red-800">{scanState.message}</p>
+                <button
+                  type="button"
+                  onClick={() => setScanState({ status: 'scanning' })}
+                  className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#9B1C1C]"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Escanear Novamente
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {scanState.status === 'processing' ? (
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 text-center text-sm font-semibold text-slate-700">
+                    Validando QR Code de hoje...
+                  </div>
+                ) : null}
+                <QrScanner
+                  onScanSuccess={handleScanSuccess}
+                  disabled={scanState.status === 'processing'}
+                />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </AppShell>
+  );
+}

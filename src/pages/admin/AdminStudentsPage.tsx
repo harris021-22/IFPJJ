@@ -1,0 +1,498 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Plus, Search, Users } from 'lucide-react';
+import { BELT_OPTIONS } from '../../config/brand';
+import { useAuth } from '../../contexts/AuthContext';
+import { formatDateBR, getTodayDateString } from '../../lib/dates';
+import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
+import type { SinglePaymentValues } from '../../schemas/payment';
+import { createOrUpdateDirectPayment } from '../../services/payments';
+import { listPolos } from '../../services/polos';
+import {
+  approveStudent,
+  createStudentByStaff,
+  deleteStudent,
+  listAllStudents,
+  promoteStudentBelt,
+  updateStudent,
+} from '../../services/students';
+import { listUsersByRole } from '../../services/users';
+import type { Polo, Student, UserProfile } from '../../types/models';
+import { AppShell } from '../../components/layout/AppShell';
+import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
+import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import { StudentDetailModal } from '../../components/students/StudentDetailModal';
+import { StudentFormModal } from '../../components/students/StudentFormModal';
+import { BeltBadge } from '../../components/ui/BeltBadge';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { CardSkeleton } from '../../components/ui/Skeleton';
+import { PaymentStatusBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
+import { useToast } from '../../components/ui/Toast';
+
+export function AdminStudentsPage() {
+  const { userProfile } = useAuth();
+  const { showToast } = useToast();
+
+  const [students, setStudents] = useState<Student[]>([]);
+  const [polos, setPolos] = useState<Polo[]>([]);
+  const [professors, setProfessors] = useState<UserProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [poloFilter, setPoloFilter] = useState('all');
+  const [professorFilter, setProfessorFilter] = useState('all');
+  const [beltFilter, setBeltFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState('all');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [detailStudent, setDetailStudent] = useState<Student | null>(null);
+  const [promoteStudent, setPromoteStudent] = useState<Student | null>(null);
+  const [payStudent, setPayStudent] = useState<Student | null>(null);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [studentDocs, p, profs, admins, alunoUsers] = await Promise.all([
+        listAllStudents(),
+        listPolos(),
+        listUsersByRole('professor'),
+        listUsersByRole('admin'),
+        listUsersByRole('aluno'),
+      ]);
+
+      const teachableUsers = [...profs, ...admins].sort((a, b) =>
+        a.name.localeCompare(b.name, 'pt-BR'),
+      );
+      const professorUidSet = new Set(teachableUsers.map((prof) => prof.uid));
+      const nonProfessorStudentDocs = studentDocs.filter(
+        (s) => !professorUidSet.has(s.id) && !(s.uid && professorUidSet.has(s.uid)),
+      );
+
+      // Inclui contas com role 'aluno' que ainda não possuem ficha em students (ex.: sem polo)
+      const linkedUids = new Set<string>();
+      for (const s of nonProfessorStudentDocs) {
+        if (s.uid) linkedUids.add(s.uid);
+        linkedUids.add(s.id);
+      }
+      const today = getTodayDateString();
+      const orphanAlunoStudents: Student[] = alunoUsers
+        .filter((u) => !linkedUids.has(u.uid))
+        .map((u) => ({
+          id: u.uid,
+          uid: u.uid,
+          fullName: u.name,
+          email: u.email,
+          phone: '',
+          birthDate: '2000-01-01',
+          emergencyContact: '',
+          poloId: '',
+          professorId: '',
+          status: 'ativo',
+          approvalStatus: 'aprovado',
+          currentBelt: 'branca',
+          stripes: 0,
+          currentBeltDate: today,
+          classesSinceLastBelt: 0,
+          totalClasses: 0,
+          lastCheckInDate: null,
+          paymentStatus: 'pendente',
+          dueDay: 10,
+          enrolledAt: today,
+          deactivatedAt: null,
+        }));
+
+      const merged = [...nonProfessorStudentDocs, ...orphanAlunoStudents].sort((a, b) =>
+        a.fullName.localeCompare(b.fullName, 'pt-BR'),
+      );
+
+      setStudents(merged);
+      setPolos(p);
+      setProfessors(teachableUsers);
+    } catch {
+      showToast('Erro ao carregar alunos da rede.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const poloMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
+  const profMap = useMemo(() => new Map(professors.map((p) => [p.uid, p.name])), [professors]);
+
+  const hasValidPolo = (s: Student) => Boolean(s.poloId && poloMap.has(s.poloId));
+
+  const withoutPoloCount = useMemo(
+    () => students.filter((s) => !hasValidPolo(s)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [students, poloMap],
+  );
+
+  const filtered = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return students.filter((s) => {
+      if (q && !s.fullName.toLowerCase().includes(q) && !s.email.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (poloFilter === 'sem_polo') {
+        if (hasValidPolo(s)) return false;
+      } else if (poloFilter !== 'all' && s.poloId !== poloFilter) {
+        return false;
+      }
+      if (professorFilter !== 'all' && s.professorId !== professorFilter) return false;
+      if (beltFilter !== 'all' && s.currentBelt !== beltFilter) return false;
+      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+      if (paymentFilter !== 'all' && s.paymentStatus !== paymentFilter) return false;
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students, searchTerm, poloFilter, professorFilter, beltFilter, statusFilter, paymentFilter, poloMap]);
+
+  const handleFormSubmit = async (values: StudentFormValues) => {
+    if (!userProfile) return;
+    try {
+      if (editingStudent) {
+        await updateStudent(editingStudent, values);
+        showToast('Aluno atualizado.', 'success');
+      } else {
+        await createStudentByStaff(values, userProfile.uid, userProfile.name);
+        showToast('Aluno cadastrado com sucesso.', 'success');
+      }
+      await loadData();
+    } catch {
+      showToast('Erro ao salvar dados do aluno.', 'error');
+    }
+  };
+
+  const handlePromote = async (values: BeltPromotionValues) => {
+    if (!promoteStudent || !userProfile) return;
+    try {
+      await promoteStudentBelt(promoteStudent, values, userProfile.uid, userProfile.name);
+      showToast('Graduação registrada com sucesso.', 'success');
+      await loadData();
+    } catch {
+      showToast('Erro ao registrar graduação.', 'error');
+    }
+  };
+
+  const handleDirectPayment = async (values: SinglePaymentValues) => {
+    if (!payStudent) return;
+    try {
+      await createOrUpdateDirectPayment({
+        student: payStudent,
+        referenceMonth: values.referenceMonth,
+        amount: values.amount,
+        status: values.status,
+        method: values.method,
+      });
+      showToast('Lançamento financeiro atualizado.', 'success');
+      await loadData();
+    } catch {
+      showToast('Erro ao atualizar pagamento.', 'error');
+    }
+  };
+
+  const handleDelete = async (student: Student) => {
+    if (
+      !window.confirm(
+        `Excluir PERMANENTEMENTE o aluno "${student.fullName}" e todos os seus registros (presenças, graduações, pagamentos e perfil) do banco de dados? Esta ação não pode ser desfeita.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await deleteStudent(student);
+      showToast('Aluno excluído permanentemente.', 'success');
+      await loadData();
+    } catch {
+      showToast('Erro ao excluir aluno.', 'error');
+    }
+  };
+
+  const handleApprove = async (student: Student) => {
+    try {
+      await approveStudent(student);
+      showToast(`${student.fullName} aprovado e ativado!`, 'success');
+      await loadData();
+    } catch {
+      showToast('Erro ao aprovar aluno.', 'error');
+    }
+  };
+
+  return (
+    <AppShell
+      title="Todos os Alunos da Rede"
+      subtitle={`${filtered.length} exibidos de ${students.length} cadastros totais`}
+      actions={
+        <button
+          type="button"
+          onClick={() => {
+            setEditingStudent(null);
+            setFormOpen(true);
+          }}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
+        >
+          <Plus className="h-4 w-4" />
+          Novo Aluno
+        </button>
+      }
+    >
+      {/* Alerta de alunos sem polo */}
+      {withoutPoloCount > 0 ? (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-700" />
+            <span>
+              <strong>Atenção:</strong>{' '}
+              <strong className="tabular-nums">{withoutPoloCount}</strong>{' '}
+              {withoutPoloCount === 1
+                ? 'aluno está sem polo vinculado.'
+                : 'alunos estão sem polo vinculado.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPoloFilter(poloFilter === 'sem_polo' ? 'all' : 'sem_polo')}
+            className="min-h-9 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+          >
+            {poloFilter === 'sem_polo' ? 'Mostrar Todos' : 'Filtrar Sem Polo'}
+          </button>
+        </div>
+      ) : null}
+
+      {/* Filtros */}
+      <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="relative lg:col-span-2">
+          <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Buscar nome ou e-mail..."
+            className="min-h-11 w-full rounded-xl border border-slate-300 py-2 pr-3 pl-9 text-sm text-slate-900"
+          />
+        </div>
+
+        <select
+          value={poloFilter}
+          onChange={(e) => setPoloFilter(e.target.value)}
+          className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
+        >
+          <option value="all">Todos os Polos</option>
+          <option value="sem_polo">⚠ Sem Polo ({withoutPoloCount})</option>
+          {polos.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={professorFilter}
+          onChange={(e) => setProfessorFilter(e.target.value)}
+          className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
+        >
+          <option value="all">Todos Professores</option>
+          {professors.map((prof) => (
+            <option key={prof.uid} value={prof.uid}>
+              {prof.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={beltFilter}
+          onChange={(e) => setBeltFilter(e.target.value)}
+          className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
+        >
+          <option value="all">Todas as Faixas</option>
+          {BELT_OPTIONS.map((b) => (
+            <option key={b.value} value={b.value}>
+              {b.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="min-h-11 rounded-xl border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
+          >
+            <option value="all">Status: Todos</option>
+            <option value="ativo">Ativos</option>
+            <option value="inativo">Inativos</option>
+            <option value="pendente_aprovacao">Pendentes</option>
+          </select>
+
+          <select
+            value={paymentFilter}
+            onChange={(e) => setPaymentFilter(e.target.value)}
+            className="min-h-11 rounded-xl border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
+          >
+            <option value="all">Pgto: Todos</option>
+            <option value="pago">Pago</option>
+            <option value="pendente">Pendente</option>
+            <option value="atrasado">Atrasado</option>
+          </select>
+        </div>
+      </div>
+
+      {loading ? (
+        <CardSkeleton rows={5} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="Nenhum aluno encontrado"
+          description="Ajuste os filtros de busca ou cadastre um novo aluno na rede."
+        />
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 uppercase">
+                <tr>
+                  <th className="px-5 py-3">Aluno</th>
+                  <th className="px-4 py-3">Polo / Professor</th>
+                  <th className="px-4 py-3">Graduação</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Financeiro</th>
+                  <th className="px-5 py-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map((s) => {
+                  const missingPolo = !hasValidPolo(s);
+                  return (
+                    <tr
+                      key={s.id}
+                      className={missingPolo ? 'bg-amber-50/40 hover:bg-amber-50/80' : 'hover:bg-slate-50/70'}
+                    >
+                      <td className="px-5 py-3.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailStudent(s)}
+                          className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
+                        >
+                          {s.fullName}
+                        </button>
+                        <p className="text-xs text-slate-500">{s.phone || s.email}</p>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {missingPolo ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Atenção: Sem polo
+                          </span>
+                        ) : (
+                          <>
+                            <p className="font-medium text-slate-800">
+                              {poloMap.get(s.poloId)}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {profMap.get(s.professorId) ?? 'Professor'}
+                            </p>
+                          </>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <BeltBadge belt={s.currentBelt} stripes={s.stripes} compact />
+                        <p className="tabular-nums mt-1 text-[11px] text-slate-500">
+                          Desde {formatDateBR(s.currentBeltDate)} • {s.totalClasses} aulas
+                        </p>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <StudentStatusBadge status={s.status} />
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <PaymentStatusBadge status={s.paymentStatus} />
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <div className="flex justify-end gap-2">
+                          {missingPolo ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingStudent(s);
+                                setFormOpen(true);
+                              }}
+                              className="min-h-8 rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-amber-700"
+                            >
+                              Vincular Polo
+                            </button>
+                          ) : null}
+                          {s.status === 'pendente_aprovacao' ? (
+                            <button
+                              type="button"
+                              onClick={() => handleApprove(s)}
+                              className="min-h-8 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+                            >
+                              Aprovar
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => setDetailStudent(s)}
+                            className="min-h-8 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            Ficha
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <StudentFormModal
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        student={editingStudent}
+        polos={polos}
+        onSubmitValues={handleFormSubmit}
+      />
+
+      <StudentDetailModal
+        open={Boolean(detailStudent)}
+        onClose={() => setDetailStudent(null)}
+        student={detailStudent}
+        poloName={
+          detailStudent && hasValidPolo(detailStudent)
+            ? poloMap.get(detailStudent.poloId) ?? 'Polo'
+            : 'Sem polo vinculado'
+        }
+        canManage
+        canManageFinance
+        onEdit={(s) => {
+          setEditingStudent(s);
+          setFormOpen(true);
+        }}
+        onPromote={(s) => setPromoteStudent(s)}
+        onQuickPay={(s) => setPayStudent(s)}
+        onDelete={handleDelete}
+      />
+
+      <BeltPromotionModal
+        open={Boolean(promoteStudent)}
+        onClose={() => setPromoteStudent(null)}
+        student={promoteStudent}
+        onPromote={handlePromote}
+      />
+
+      <DirectStudentPaymentModal
+        open={Boolean(payStudent)}
+        onClose={() => setPayStudent(null)}
+        student={payStudent}
+        onConfirm={handleDirectPayment}
+      />
+    </AppShell>
+  );
+}

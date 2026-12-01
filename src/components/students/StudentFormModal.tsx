@@ -1,0 +1,380 @@
+import { useEffect, useMemo } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { BELT_OPTIONS } from '../../config/brand';
+import { getTodayDateString } from '../../lib/dates';
+import { studentSchema, type StudentFormValues } from '../../schemas/student';
+import type { Polo, Student } from '../../types/models';
+import { Modal } from '../ui/Modal';
+
+interface StudentFormModalProps {
+  open: boolean;
+  onClose: () => void;
+  student: Student | null;
+  polos: Polo[];
+  defaultPoloId?: string;
+  onSubmitValues: (values: StudentFormValues) => Promise<void>;
+}
+
+export function StudentFormModal({
+  open,
+  onClose,
+  student,
+  polos,
+  defaultPoloId,
+  onSubmitValues,
+}: StudentFormModalProps) {
+  const today = getTodayDateString();
+
+  const {
+    register,
+    handleSubmit,
+    watch,
+    setValue,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm<StudentFormValues>({
+    resolver: zodResolver(studentSchema),
+    defaultValues: {
+      fullName: '',
+      email: '',
+      phone: '',
+      birthDate: '2000-01-01',
+      emergencyContact: '',
+      poloId: defaultPoloId || polos[0]?.id || '',
+      professorId: '',
+      status: 'ativo',
+      currentBelt: 'branca',
+      stripes: 0,
+      currentBeltDate: today,
+      paymentStatus: 'pendente',
+      dueDay: 10,
+      enrolledAt: today,
+    },
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    if (student) {
+      const hasExistingPolo = Boolean(student.poloId && polos.some((p) => p.id === student.poloId));
+      const resolvedPoloId =
+        (hasExistingPolo ? student.poloId : '') || defaultPoloId || polos[0]?.id || '';
+      const resolvedPolo = polos.find((p) => p.id === resolvedPoloId);
+      const validExistingProfessor =
+        hasExistingPolo &&
+        student.professorId &&
+        resolvedPolo?.professorIds.includes(student.professorId);
+      const resolvedProfessorId =
+        (validExistingProfessor ? student.professorId : '') ||
+        resolvedPolo?.professorSummaries[0]?.uid ||
+        resolvedPolo?.professorIds[0] ||
+        '';
+      reset({
+        fullName: student.fullName,
+        email: student.email,
+        phone: student.phone || '(00) 00000-0000',
+        birthDate: student.birthDate || '2000-01-01',
+        emergencyContact: student.emergencyContact || 'Não informado',
+        poloId: resolvedPoloId,
+        professorId: resolvedProfessorId,
+        status: student.status,
+        currentBelt: student.currentBelt,
+        stripes: student.stripes,
+        currentBeltDate: student.currentBeltDate || today,
+        paymentStatus: student.paymentStatus,
+        dueDay: student.dueDay || 10,
+        enrolledAt: student.enrolledAt || today,
+      });
+    } else {
+      const initialPoloId = defaultPoloId || polos[0]?.id || '';
+      const initialPolo = polos.find((p) => p.id === initialPoloId);
+      reset({
+        fullName: '',
+        email: '',
+        phone: '',
+        birthDate: '2000-01-01',
+        emergencyContact: '',
+        poloId: initialPoloId,
+        professorId: initialPolo?.professorSummaries[0]?.uid ?? initialPolo?.professorIds[0] ?? '',
+        status: 'ativo',
+        currentBelt: 'branca',
+        stripes: 0,
+        currentBeltDate: today,
+        paymentStatus: 'pendente',
+        dueDay: 10,
+        enrolledAt: today,
+      });
+    }
+  }, [open, student, polos, defaultPoloId, reset, today]);
+
+  const selectedPoloId = watch('poloId');
+  const selectedPolo = useMemo(
+    () => polos.find((p) => p.id === selectedPoloId) ?? null,
+    [polos, selectedPoloId],
+  );
+
+  const professorOptions = useMemo(() => {
+    if (!selectedPolo) return [];
+    if (selectedPolo.professorSummaries.length > 0) {
+      return selectedPolo.professorSummaries;
+    }
+    return selectedPolo.professorIds.map((uid) => ({ uid, name: 'Professor' }));
+  }, [selectedPolo]);
+
+  useEffect(() => {
+    if (professorOptions.length > 0) {
+      const currentProf = watch('professorId');
+      if (!professorOptions.some((p) => p.uid === currentProf)) {
+        setValue('professorId', professorOptions[0].uid);
+      }
+    }
+  }, [professorOptions, setValue, watch]);
+
+  const submitForm = async (values: StudentFormValues) => {
+    await onSubmitValues(values);
+    onClose();
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={student ? 'Editar Aluno' : 'Cadastrar Novo Aluno'}
+      subtitle="Preencha os dados cadastrais, graduação e vínculo no polo."
+      size="xl"
+    >
+      <form onSubmit={handleSubmit(submitForm)} className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Nome Completo *
+            </label>
+            <input
+              type="text"
+              {...register('fullName')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              placeholder="Ex: João Pedro Silva"
+            />
+            {errors.fullName ? (
+              <p className="mt-1 text-xs text-red-600">{errors.fullName.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">E-mail *</label>
+            <input
+              type="email"
+              {...register('email')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              placeholder="aluno@email.com"
+            />
+            {errors.email ? (
+              <p className="mt-1 text-xs text-red-600">{errors.email.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Telefone / WhatsApp *
+            </label>
+            <input
+              type="tel"
+              {...register('phone')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              placeholder="(11) 99999-9999"
+            />
+            {errors.phone ? (
+              <p className="mt-1 text-xs text-red-600">{errors.phone.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Data de Nascimento *
+            </label>
+            <input
+              type="date"
+              {...register('birthDate')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            {errors.birthDate ? (
+              <p className="mt-1 text-xs text-red-600">{errors.birthDate.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Contato de Emergência *
+            </label>
+            <input
+              type="text"
+              {...register('emergencyContact')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              placeholder="Nome e telefone"
+            />
+            {errors.emergencyContact ? (
+              <p className="mt-1 text-xs text-red-600">{errors.emergencyContact.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Polo *</label>
+            <select
+              {...register('poloId')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              {polos.map((polo) => (
+                <option key={polo.id} value={polo.id}>
+                  {polo.name}
+                </option>
+              ))}
+            </select>
+            {errors.poloId ? (
+              <p className="mt-1 text-xs text-red-600">{errors.poloId.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Professor Responsável *
+            </label>
+            <select
+              {...register('professorId')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              {professorOptions.length === 0 ? (
+                <option value="">Sem professor vinculado ao polo</option>
+              ) : (
+                professorOptions.map((prof) => (
+                  <option key={prof.uid} value={prof.uid}>
+                    {prof.name}
+                  </option>
+                ))
+              )}
+            </select>
+            {errors.professorId ? (
+              <p className="mt-1 text-xs text-red-600">{errors.professorId.message}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Faixa Atual *
+            </label>
+            <select
+              {...register('currentBelt')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              {BELT_OPTIONS.map((belt) => (
+                <option key={belt.value} value={belt.value}>
+                  {belt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Graus (0 a 4)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={4}
+                {...register('stripes', { valueAsNumber: true })}
+                className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              />
+              {errors.stripes ? (
+                <p className="mt-1 text-xs text-red-600">{errors.stripes.message}</p>
+              ) : null}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Data da Graduação *
+              </label>
+              <input
+                type="date"
+                {...register('currentBeltDate')}
+                className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              />
+              {errors.currentBeltDate ? (
+                <p className="mt-1 text-xs text-red-600">{errors.currentBeltDate.message}</p>
+              ) : null}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Status da Matrícula
+            </label>
+            <select
+              {...register('status')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="ativo">Ativo</option>
+              <option value="inativo">Inativo</option>
+              <option value="pendente_aprovacao">Pendente de Aprovação</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Situação Financeira
+              </label>
+              <select
+                {...register('paymentStatus')}
+                className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                <option value="pago">Pago</option>
+                <option value="pendente">Pendente</option>
+                <option value="atrasado">Atrasado</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Dia Venc. (1–28)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={28}
+                {...register('dueDay', { valueAsNumber: true })}
+                className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Data de Matrícula
+            </label>
+            <input
+              type="date"
+              {...register('enrolledAt')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-3 border-t border-slate-200 pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="min-h-11 rounded-xl bg-[#C81E1E] px-5 py-2 text-sm font-semibold text-white hover:bg-[#9B1C1C] disabled:opacity-60"
+          >
+            {isSubmitting ? 'Salvando...' : student ? 'Salvar Alterações' : 'Cadastrar Aluno'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

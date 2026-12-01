@@ -1,0 +1,627 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Bloqueio padrão para qualquer usuário não autenticado ou rota não listada
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Funções Auxiliares ----------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return hasUserDoc() && userData().active == true;
+    }
+
+    function hasRole(role) {
+      return isActiveUser() && userData().role == role;
+    }
+
+    function isDeveloper() {
+      return hasRole('developer')
+        && hasAuthEmail()
+        && request.auth.token.email.lower() == 'andrew.g.h.agh@gmail.com';
+    }
+
+    function isAdmin() {
+      return hasRole('admin') || isDeveloper();
+    }
+
+    function isProfessor() {
+      return hasRole('professor');
+    }
+
+    function isMonitor() {
+      return hasRole('monitor');
+    }
+
+    function isAluno() {
+      return hasRole('aluno');
+    }
+
+    function isAssignedToPolo(poloId) {
+      return isActiveUser() && (poloId in userData().poloIds);
+    }
+
+    function isStaffOfPolo(poloId) {
+      return isAdmin() || ((isProfessor() || isMonitor()) && isAssignedToPolo(poloId));
+    }
+
+    function canManagePolo(poloId) {
+      return isAdmin() || (isProfessor() && isAssignedToPolo(poloId));
+    }
+
+    function hasAuthEmail() {
+      return isAuthenticated() && request.auth.token.email != null;
+    }
+
+    function authEmailLower() {
+      return hasAuthEmail()
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    // ---------- Coleção users/{uid} ----------
+
+    match /users/{uid} {
+      allow get: if isAuthenticated() && (
+        request.auth.uid == uid
+        || isAdmin()
+        || (
+          isProfessor()
+          && (
+            (resource.data.role == 'monitor' && resource.data.poloIds.hasAny(userData().poloIds))
+            || resource.data.role == 'aluno'
+          )
+        )
+      );
+
+      allow list: if isAdmin() || (
+        isProfessor()
+        && resource.data.role == 'monitor'
+        && resource.data.poloIds.hasAny(userData().poloIds)
+      );
+
+      // Aluno se autocadastra criando apenas seu próprio perfil com role 'aluno'
+      // Developer único (andrew.g.h.agh@gmail.com) cria até admin (nunca outro developer)
+      // Admin cria até professor (nunca admin ou developer)
+      // Professor cria apenas monitores do seu polo
+      allow create: if isAuthenticated() && (
+        (
+          isDeveloper()
+          && request.resource.data.role in ['aluno', 'monitor', 'professor', 'admin']
+        )
+        || (
+          hasRole('admin')
+          && request.resource.data.role in ['aluno', 'monitor', 'professor']
+        )
+        || (
+          request.auth.uid == uid
+          && request.resource.data.role == 'aluno'
+          && request.resource.data.active == true
+          && request.resource.data.poloIds.size() == 0
+        )
+        || (
+          isProfessor()
+          && request.resource.data.role == 'monitor'
+          && request.resource.data.poloIds.size() > 0
+          && request.resource.data.poloIds.hasOnly(userData().poloIds)
+        )
+      );
+
+      allow update: if isAuthenticated() && (
+        // Developer único pode alterar qualquer usuário não-developer entre aluno, monitor, professor e admin
+        (
+          isDeveloper()
+          && resource.data.role != 'developer'
+          && request.resource.data.role in ['aluno', 'monitor', 'professor', 'admin']
+        )
+        // Admin pode promover/rebaixar qualquer usuário entre aluno, monitor e professor (nunca admin ou developer)
+        || (
+          hasRole('admin')
+          && resource.data.role in ['aluno', 'monitor', 'professor']
+          && request.resource.data.role in ['aluno', 'monitor', 'professor']
+        )
+        // Admin pode vincular/desvincular polos em contas de admin para atuar também como professor de polos
+        || (
+          hasRole('admin')
+          && resource.data.role == 'admin'
+          && request.resource.data.role == 'admin'
+          && request.resource.data.active == resource.data.active
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['poloIds'])
+        )
+        // Professor atualiza monitor existente do seu polo
+        || (
+          isProfessor()
+          && resource.data.role == 'monitor'
+          && request.resource.data.role == 'monitor'
+          && resource.data.poloIds.hasAny(userData().poloIds)
+          && (
+            request.resource.data.poloIds == resource.data.poloIds
+            || request.resource.data.poloIds.hasOnly(userData().poloIds)
+          )
+        )
+        // Professor promove aluno a monitor no seu polo
+        || (
+          isProfessor()
+          && resource.data.role == 'aluno'
+          && request.resource.data.role == 'monitor'
+          && request.resource.data.poloIds.size() > 0
+          && request.resource.data.poloIds.hasOnly(userData().poloIds)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'poloIds', 'active'])
+        )
+        // Professor rebaixa monitor do seu polo de volta para aluno
+        || (
+          isProfessor()
+          && resource.data.role == 'monitor'
+          && resource.data.poloIds.hasAny(userData().poloIds)
+          && request.resource.data.role == 'aluno'
+          && request.resource.data.poloIds.size() == 0
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'poloIds', 'active'])
+        )
+        // Usuário pode atualizar apenas seu próprio nome (não role, active ou poloIds)
+        || (
+          request.auth.uid == uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.active == resource.data.active
+          && request.resource.data.poloIds == resource.data.poloIds
+        )
+      );
+
+      allow delete: if (isDeveloper() && resource.data.role != 'developer')
+        || (hasRole('admin') && resource.data.role in ['aluno', 'monitor', 'professor'])
+        || (isProfessor() && resource.data.role == 'aluno');
+    }
+
+    // ---------- Coleção polos/{poloId} ----------
+
+    match /polos/{poloId} {
+      allow read: if isAuthenticated();
+
+      allow create, delete: if isAdmin();
+
+      allow update: if isAdmin() || (
+        isProfessor()
+        && isAssignedToPolo(poloId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['monitorIds', 'activeStudentsCount'])
+      ) || (
+        // Aluno incrementando activeStudentsCount apenas quando aprovado pelo fluxo não ocorre aqui;
+        // alterações estruturais são exclusivamente do Admin/Professor.
+        false
+      );
+    }
+
+    // ---------- Coleção students/{studentId} ----------
+
+    function isOwnStudentDoc(studentId) {
+      return isActiveUser() && (
+        studentId == request.auth.uid
+        || resource.data.uid == request.auth.uid
+        || (
+          resource.data.uid == null
+          && resource.data.email != null
+          && authEmailLower() != ''
+          && resource.data.email.lower() == authEmailLower()
+        )
+      );
+    }
+
+    function isValidCheckInStudentUpdate(studentId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let newDate = request.resource.data.lastCheckInDate;
+      let attPath = /databases/$(database)/documents/attendances/$(studentId + '_' + newDate);
+      return isOwnStudentDoc(studentId)
+        && resource.data.status == 'ativo'
+        && changed.hasOnly(['classesSinceLastBelt', 'totalClasses', 'lastCheckInDate', 'updatedAt'])
+        && newDate is string
+        && newDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('lastCheckInDate' in resource.data) || resource.data.lastCheckInDate != newDate)
+        && request.resource.data.classesSinceLastBelt == resource.data.classesSinceLastBelt + 1
+        && request.resource.data.totalClasses == resource.data.totalClasses + 1
+        && !exists(attPath)
+        && existsAfter(attPath)
+        && getAfter(attPath).data.studentId == studentId
+        && getAfter(attPath).data.date == newDate;
+    }
+
+    function isValidMonitorCheckInStudentUpdate(studentId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let newDate = request.resource.data.lastCheckInDate;
+      let attPath = /databases/$(database)/documents/attendances/$(studentId + '_' + newDate);
+      return isMonitor()
+        && isAssignedToPolo(resource.data.poloId)
+        && request.resource.data.poloId == resource.data.poloId
+        && changed.hasOnly(['classesSinceLastBelt', 'totalClasses', 'lastCheckInDate', 'updatedAt'])
+        && newDate is string
+        && newDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && request.resource.data.classesSinceLastBelt == resource.data.classesSinceLastBelt + 1
+        && request.resource.data.totalClasses == resource.data.totalClasses + 1
+        && !exists(attPath)
+        && existsAfter(attPath)
+        && getAfter(attPath).data.studentId == studentId
+        && getAfter(attPath).data.poloId == resource.data.poloId
+        && getAfter(attPath).data.date == newDate;
+    }
+
+    match /students/{studentId} {
+      allow get: if isActiveUser() && (
+        studentId == request.auth.uid
+        || isAdmin()
+        || (resource != null && isStaffOfPolo(resource.data.poloId))
+        || (resource != null && isProfessor() && resource.data.poloId == '')
+        || (resource != null && isOwnStudentDoc(studentId))
+      );
+
+      allow list: if isAdmin()
+        || isStaffOfPolo(resource.data.poloId)
+        || (isProfessor() && resource.data.poloId == '')
+        || (
+          isActiveUser()
+          && (
+            resource.data.uid == request.auth.uid
+            || (
+              resource.data.uid == null
+              && hasAuthEmail()
+              && (
+                resource.data.email == request.auth.token.email.lower()
+                || resource.data.email == request.auth.token.email
+              )
+            )
+          )
+        );
+
+      allow create: if isAdmin()
+        || (
+          isProfessor()
+          && (
+            isAssignedToPolo(request.resource.data.poloId)
+            || request.resource.data.poloId == ''
+          )
+        )
+        || (
+          // Autocadastro do aluno: obrigatoriamente pendente de aprovação
+          isAluno()
+          && studentId == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.status == 'pendente_aprovacao'
+          && request.resource.data.approvalStatus == 'pendente'
+          && request.resource.data.classesSinceLastBelt == 0
+          && request.resource.data.totalClasses == 0
+        );
+
+      allow update: if isAdmin()
+        || (
+          isProfessor()
+          && (
+            isAssignedToPolo(resource.data.poloId)
+            || resource.data.poloId == ''
+            || !exists(/databases/$(database)/documents/polos/$(resource.data.poloId))
+          )
+          && isAssignedToPolo(request.resource.data.poloId)
+        )
+        || (
+          // Aluno vinculando pré-cadastro feito pelo professor com o mesmo e-mail
+          isAluno()
+          && resource.data.uid == null
+          && resource.data.email != null
+          && authEmailLower() != ''
+          && resource.data.email.lower() == authEmailLower()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'updatedAt'])
+          && request.resource.data.uid == request.auth.uid
+        )
+        || isValidCheckInStudentUpdate(studentId)
+        || isValidMonitorCheckInStudentUpdate(studentId);
+
+      // Monitor NÃO pode excluir alunos
+      allow delete: if isAdmin()
+        || (
+          isProfessor()
+          && (
+            isAssignedToPolo(resource.data.poloId)
+            || resource.data.poloId == ''
+            || !exists(/databases/$(database)/documents/polos/$(resource.data.poloId))
+          )
+        );
+
+      // Subcoleção beltHistory
+      match /beltHistory/{historyId} {
+        allow read: if isAdmin()
+          || studentId == request.auth.uid
+          || (
+            exists(/databases/$(database)/documents/students/$(studentId))
+            && (
+              isStaffOfPolo(get(/databases/$(database)/documents/students/$(studentId)).data.poloId)
+              || (isProfessor() && get(/databases/$(database)/documents/students/$(studentId)).data.poloId == '')
+              || get(/databases/$(database)/documents/students/$(studentId)).data.uid == request.auth.uid
+            )
+          );
+
+        allow create: if isAdmin()
+          || (
+            isProfessor()
+            && existsAfter(/databases/$(database)/documents/students/$(studentId))
+            && (
+              isAssignedToPolo(getAfter(/databases/$(database)/documents/students/$(studentId)).data.poloId)
+              || getAfter(/databases/$(database)/documents/students/$(studentId)).data.poloId == ''
+            )
+          )
+          || (
+            isAluno()
+            && studentId == request.auth.uid
+            && !exists(/databases/$(database)/documents/students/$(studentId))
+            && existsAfter(/databases/$(database)/documents/students/$(studentId))
+          );
+
+        allow update, delete: if isAdmin()
+          || (
+            isProfessor()
+            && exists(/databases/$(database)/documents/students/$(studentId))
+            && (
+              isAssignedToPolo(get(/databases/$(database)/documents/students/$(studentId)).data.poloId)
+              || get(/databases/$(database)/documents/students/$(studentId)).data.poloId == ''
+            )
+          );
+      }
+    }
+
+    // ---------- Coleção dailyQrCodes/{poloId}_{YYYY-MM-DD} ----------
+
+    match /dailyQrCodes/{qrDocId} {
+      // Alunos NUNCA têm permissão de leitura direta dos tokens diários
+      allow get: if isAdmin()
+        || (resource != null && isStaffOfPolo(resource.data.poloId))
+        || (
+          resource == null
+          && qrDocId.size() > 11
+          && qrDocId.matches('^.+_\\d{4}-\\d{2}-\\d{2}$')
+          && isStaffOfPolo(qrDocId[0 : qrDocId.size() - 11])
+        );
+
+      allow list: if isAdmin() || isStaffOfPolo(resource.data.poloId);
+
+      allow create: if isAdmin() || isStaffOfPolo(request.resource.data.poloId);
+
+      allow update: if isAdmin()
+        || (isStaffOfPolo(resource.data.poloId) && isStaffOfPolo(request.resource.data.poloId));
+
+      allow delete: if isAdmin() || canManagePolo(resource.data.poloId);
+    }
+
+    // ---------- Coleção attendances/{studentId}_{YYYY-MM-DD} ----------
+
+    function validStudentQrAttendance(attendanceId) {
+      let data = request.resource.data;
+      let studentPath = /databases/$(database)/documents/students/$(data.studentId);
+      let qrPath = /databases/$(database)/documents/dailyQrCodes/$(data.poloId + '_' + data.date);
+      return isAluno()
+        && attendanceId == (data.studentId + '_' + data.date)
+        && data.studentUid == request.auth.uid
+        && data.date is string
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && exists(studentPath)
+        && (
+          get(studentPath).data.uid == request.auth.uid
+          || data.studentId == request.auth.uid
+        )
+        && get(studentPath).data.status == 'ativo'
+        && get(studentPath).data.poloId == data.poloId
+        && exists(qrPath)
+        && get(qrPath).data.poloId == data.poloId
+        && get(qrPath).data.date == data.date
+        && get(qrPath).data.token == data.qrToken
+        && get(qrPath).data.expiresAt > request.time;
+    }
+
+    match /attendances/{attendanceId} {
+      allow get: if isAdmin()
+        || (resource != null && (
+          isStaffOfPolo(resource.data.poloId)
+          || (
+            isActiveUser()
+            && (
+              resource.data.studentUid == request.auth.uid
+              || resource.data.studentId == request.auth.uid
+            )
+          )
+        ))
+        || (
+          resource == null
+          && isActiveUser()
+          && (
+            isProfessor()
+            || isMonitor()
+            || (
+              attendanceId.size() > 11
+              && attendanceId.matches('^.+_\\d{4}-\\d{2}-\\d{2}$')
+              && (
+                attendanceId[0 : attendanceId.size() - 11] == request.auth.uid
+                || (
+                  exists(/databases/$(database)/documents/students/$(attendanceId[0 : attendanceId.size() - 11]))
+                  && get(/databases/$(database)/documents/students/$(attendanceId[0 : attendanceId.size() - 11])).data.uid == request.auth.uid
+                )
+              )
+            )
+          )
+        );
+
+      allow list: if isAdmin()
+        || isStaffOfPolo(resource.data.poloId)
+        || (
+          isActiveUser()
+          && (
+            resource.data.studentUid == request.auth.uid
+            || resource.data.studentId == request.auth.uid
+          )
+        );
+
+      allow create: if isAdmin()
+        || isStaffOfPolo(request.resource.data.poloId)
+        || validStudentQrAttendance(attendanceId);
+
+      allow update: if isAdmin()
+        || (
+          isProfessor()
+          && isAssignedToPolo(resource.data.poloId)
+          && isAssignedToPolo(request.resource.data.poloId)
+        );
+
+      allow delete: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(resource.data.poloId));
+    }
+
+    // ---------- Coleção payments/{paymentId} ----------
+
+    match /payments/{paymentId} {
+      // Monitor NÃO lê nem altera pagamentos
+      allow get: if isAdmin()
+        || (resource != null && (
+          (isProfessor() && isAssignedToPolo(resource.data.poloId))
+          || (
+            isActiveUser()
+            && (
+              resource.data.studentUid == request.auth.uid
+              || resource.data.studentId == request.auth.uid
+            )
+          )
+        ));
+
+      allow list: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(resource.data.poloId))
+        || (
+          isActiveUser()
+          && (
+            resource.data.studentUid == request.auth.uid
+            || resource.data.studentId == request.auth.uid
+          )
+        );
+
+      allow create: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(request.resource.data.poloId));
+
+      allow update: if isAdmin()
+        || (
+          isProfessor()
+          && isAssignedToPolo(resource.data.poloId)
+          && isAssignedToPolo(request.resource.data.poloId)
+        );
+
+      allow delete: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(resource.data.poloId));
+    }
+
+    // ---------- Coleção classSchedules/{scheduleId} ----------
+
+    match /classSchedules/{scheduleId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(request.resource.data.poloId));
+
+      allow update: if isAdmin()
+        || (
+          isProfessor()
+          && isAssignedToPolo(resource.data.poloId)
+          && isAssignedToPolo(request.resource.data.poloId)
+        );
+
+      allow delete: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(resource.data.poloId));
+    }
+
+    // ---------- Coleção checkInRequests/{studentId}_{YYYY-MM-DD} ----------
+
+    function validStudentCheckInRequest(requestId) {
+      let data = request.resource.data;
+      let studentPath = /databases/$(database)/documents/students/$(data.studentId);
+      let schedulePath = /databases/$(database)/documents/classSchedules/$(data.scheduleId);
+      let attPath = /databases/$(database)/documents/attendances/$(data.studentId + '_' + data.date);
+      return isAluno()
+        && requestId == (data.studentId + '_' + data.date)
+        && data.studentUid == request.auth.uid
+        && data.status == 'pendente'
+        && data.date is string
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && exists(studentPath)
+        && (
+          get(studentPath).data.uid == request.auth.uid
+          || data.studentId == request.auth.uid
+        )
+        && get(studentPath).data.status == 'ativo'
+        && get(studentPath).data.poloId == data.poloId
+        && exists(schedulePath)
+        && get(schedulePath).data.poloId == data.poloId
+        && get(schedulePath).data.active == true
+        && !exists(attPath);
+    }
+
+    match /checkInRequests/{requestId} {
+      allow get: if isAdmin()
+        || (resource != null && (
+          isStaffOfPolo(resource.data.poloId)
+          || (
+            isActiveUser()
+            && (
+              resource.data.studentUid == request.auth.uid
+              || resource.data.studentId == request.auth.uid
+            )
+          )
+        ))
+        || (
+          resource == null
+          && isActiveUser()
+          && (
+            isProfessor()
+            || isMonitor()
+            || (
+              requestId.size() > 11
+              && requestId.matches('^.+_\\d{4}-\\d{2}-\\d{2}$')
+              && (
+                requestId[0 : requestId.size() - 11] == request.auth.uid
+                || (
+                  exists(/databases/$(database)/documents/students/$(requestId[0 : requestId.size() - 11]))
+                  && get(/databases/$(database)/documents/students/$(requestId[0 : requestId.size() - 11])).data.uid == request.auth.uid
+                )
+              )
+            )
+          )
+        );
+
+      allow list: if isAdmin()
+        || isStaffOfPolo(resource.data.poloId)
+        || (
+          isActiveUser()
+          && (
+            resource.data.studentUid == request.auth.uid
+            || resource.data.studentId == request.auth.uid
+          )
+        );
+
+      allow create: if isAdmin()
+        || validStudentCheckInRequest(requestId);
+
+      allow update: if isAdmin()
+        || (
+          isStaffOfPolo(resource.data.poloId)
+          && isStaffOfPolo(request.resource.data.poloId)
+        );
+
+      allow delete: if isAdmin()
+        || (isProfessor() && isAssignedToPolo(resource.data.poloId));
+    }
+  }
+}

@@ -1,0 +1,543 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+  Plus,
+  QrCode,
+  Search,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import { BELT_OPTIONS } from '../../config/brand';
+import { useAuth } from '../../contexts/AuthContext';
+import { useScopedPolos } from '../../hooks/useScopedPolos';
+import { formatDateBR, getTodayDateString } from '../../lib/dates';
+import type { SinglePaymentValues } from '../../schemas/payment';
+import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
+import { subscribePoloTodayCheckInRequests } from '../../services/attendance';
+import { createOrUpdateDirectPayment } from '../../services/payments';
+import {
+  createStudentByStaff,
+  deleteStudent,
+  listStudentsByPolo,
+  listStudentsWithoutPolo,
+  promoteStudentBelt,
+  updateStudent,
+} from '../../services/students';
+import type { Student } from '../../types/models';
+import { AppShell } from '../../components/layout/AppShell';
+import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
+import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import { StudentDetailModal } from '../../components/students/StudentDetailModal';
+import { StudentFormModal } from '../../components/students/StudentFormModal';
+import { BeltBadge } from '../../components/ui/BeltBadge';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { CardSkeleton } from '../../components/ui/Skeleton';
+import { PaymentStatusBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
+import { useToast } from '../../components/ui/Toast';
+
+type QuickFilter = 'todos' | 'ativos' | 'inativos' | 'pagos' | 'nao_pagos' | 'sem_polo';
+
+export function ProfessorDashboardPage() {
+  const { userProfile } = useAuth();
+  const { showToast } = useToast();
+  const isMonitor = userProfile?.role === 'monitor';
+  const canManage = !isMonitor;
+
+  const { polos, selectedPoloId, setSelectedPoloId, selectedPolo, loadingPolos } =
+    useScopedPolos(userProfile);
+
+  const [students, setStudents] = useState<Student[]>([]);
+  const [unassignedStudents, setUnassignedStudents] = useState<Student[]>([]);
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [pendingCheckInsCount, setPendingCheckInsCount] = useState(0);
+
+  const today = getTodayDateString();
+
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('ativos');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [beltFilter, setBeltFilter] = useState('all');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [detailStudent, setDetailStudent] = useState<Student | null>(null);
+  const [promoteStudent, setPromoteStudent] = useState<Student | null>(null);
+  const [payStudent, setPayStudent] = useState<Student | null>(null);
+
+  const loadStudents = async (poloId: string) => {
+    if (!poloId) {
+      setStudents([]);
+      setUnassignedStudents([]);
+      return;
+    }
+    setLoadingStudents(true);
+    try {
+      const [poloList, noPoloList] = await Promise.all([
+        listStudentsByPolo(poloId),
+        canManage ? listStudentsWithoutPolo().catch(() => []) : Promise.resolve([]),
+      ]);
+      setStudents(poloList);
+      setUnassignedStudents(noPoloList);
+    } catch {
+      showToast('Erro ao carregar alunos do polo.', 'error');
+    } finally {
+      setLoadingStudents(false);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedPoloId) {
+      loadStudents(selectedPoloId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPoloId, canManage]);
+
+  useEffect(() => {
+    if (!selectedPoloId || !canManage) {
+      setPendingCheckInsCount(0);
+      return;
+    }
+    const unsub = subscribePoloTodayCheckInRequests(
+      selectedPoloId,
+      today,
+      (list) => setPendingCheckInsCount(list.filter((r) => r.status === 'pendente').length),
+      () => setPendingCheckInsCount(0),
+    );
+    return () => unsub();
+  }, [selectedPoloId, canManage, today]);
+
+  const counts = useMemo(() => {
+    const active = students.filter((s) => s.status === 'ativo');
+    const inactive = students.filter((s) => s.status === 'inativo');
+    const pendingApprovals = students.filter((s) => s.status === 'pendente_aprovacao');
+    const paid = active.filter((s) => s.paymentStatus === 'pago');
+    const unpaid = active.filter((s) => s.paymentStatus !== 'pago');
+    return {
+      all: students.length + unassignedStudents.length,
+      ativos: active.length,
+      inativos: inactive.length,
+      pagos: paid.length,
+      nao_pagos: unpaid.length,
+      sem_polo: unassignedStudents.length,
+      pendingApprovals: pendingApprovals.length,
+    };
+  }, [students, unassignedStudents]);
+
+  const filtered = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const source =
+      quickFilter === 'sem_polo'
+        ? unassignedStudents
+        : quickFilter === 'todos'
+          ? [...unassignedStudents, ...students]
+          : students;
+
+    return source.filter((s) => {
+      if (quickFilter === 'ativos' && s.status !== 'ativo') return false;
+      if (quickFilter === 'inativos' && s.status !== 'inativo') return false;
+      if (quickFilter === 'pagos' && (s.status !== 'ativo' || s.paymentStatus !== 'pago')) {
+        return false;
+      }
+      if (
+        quickFilter === 'nao_pagos' &&
+        (s.status !== 'ativo' || s.paymentStatus === 'pago')
+      ) {
+        return false;
+      }
+      if (beltFilter !== 'all' && s.currentBelt !== beltFilter) return false;
+      if (
+        q &&
+        !s.fullName.toLowerCase().includes(q) &&
+        !s.phone.toLowerCase().includes(q) &&
+        !s.email.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [students, unassignedStudents, quickFilter, beltFilter, searchTerm]);
+
+  const handleFormSubmit = async (values: StudentFormValues) => {
+    if (!userProfile) return;
+    try {
+      if (editingStudent) {
+        await updateStudent(editingStudent, values);
+        showToast('Aluno atualizado.', 'success');
+      } else {
+        await createStudentByStaff(values, userProfile.uid, userProfile.name);
+        showToast('Aluno cadastrado no polo!', 'success');
+      }
+      await loadStudents(selectedPoloId);
+    } catch {
+      showToast('Erro ao salvar aluno.', 'error');
+    }
+  };
+
+  const handlePromote = async (values: BeltPromotionValues) => {
+    if (!promoteStudent || !userProfile) return;
+    try {
+      await promoteStudentBelt(promoteStudent, values, userProfile.uid, userProfile.name);
+      showToast('Graduação registrada!', 'success');
+      await loadStudents(selectedPoloId);
+    } catch {
+      showToast('Erro ao graduar aluno.', 'error');
+    }
+  };
+
+  const handleDirectPayment = async (values: SinglePaymentValues) => {
+    if (!payStudent) return;
+    try {
+      await createOrUpdateDirectPayment({
+        student: payStudent,
+        referenceMonth: values.referenceMonth,
+        amount: values.amount,
+        status: values.status,
+        method: values.method,
+      });
+      showToast('Pagamento atualizado!', 'success');
+      await loadStudents(selectedPoloId);
+    } catch {
+      showToast('Erro ao atualizar pagamento.', 'error');
+    }
+  };
+
+  const handleDelete = async (student: Student) => {
+    if (
+      !window.confirm(
+        `Excluir PERMANENTEMENTE "${student.fullName}" e todos os seus dados (presenças, graduações, pagamentos e perfil) do banco de dados? Esta ação não pode ser desfeita.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await deleteStudent(student);
+      showToast('Aluno excluído permanentemente.', 'success');
+      await loadStudents(selectedPoloId);
+    } catch {
+      showToast('Erro ao excluir aluno.', 'error');
+    }
+  };
+
+  return (
+    <AppShell
+      title={selectedPolo ? `Polo: ${selectedPolo.name}` : 'Painel do Polo'}
+      subtitle={
+        isMonitor
+          ? 'Visão auxiliar do monitor — presença e acompanhamento de alunos'
+          : 'Acompanhe ativos, inativos, mensalidades e graduações do seu polo'
+      }
+      polos={polos}
+      selectedPoloId={selectedPoloId}
+      onSelectPolo={setSelectedPoloId}
+      actions={
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/professor/qrcode"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <QrCode className="h-4 w-4" />
+            QR Code Hoje
+          </Link>
+          {canManage && selectedPoloId ? (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingStudent(null);
+                setFormOpen(true);
+              }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
+            >
+              <Plus className="h-4 w-4" />
+              Novo Aluno
+            </button>
+          ) : null}
+        </div>
+      }
+    >
+      {loadingPolos ? (
+        <CardSkeleton rows={4} />
+      ) : !selectedPolo ? (
+        <EmptyState
+          icon={Users}
+          title="Nenhum polo vinculado"
+          description="Solicite ao administrador a vinculação da sua conta a pelo menos um polo da rede."
+        />
+      ) : (
+        <div className="space-y-5">
+          {/* Alerta de check-ins aguardando aprovação hoje */}
+          {canManage && pendingCheckInsCount > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+              <div className="flex items-center gap-2.5">
+                <Clock className="h-5 w-5 text-blue-700" />
+                <span>
+                  <strong className="tabular-nums">{pendingCheckInsCount}</strong>{' '}
+                  {pendingCheckInsCount === 1
+                    ? 'aluno solicitou check-in na aula de hoje.'
+                    : 'alunos solicitaram check-in na aula de hoje.'}
+                </span>
+              </div>
+              <Link
+                to="/professor/qrcode"
+                className="inline-flex items-center gap-1 font-bold text-blue-900 underline"
+              >
+                Aprovar presenças <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          ) : null}
+
+          {/* Alerta de pré-cadastros pendentes */}
+          {canManage && counts.pendingApprovals > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <div className="flex items-center gap-2.5">
+                <UserCheck className="h-5 w-5 text-amber-700" />
+                <span>
+                  <strong className="tabular-nums">{counts.pendingApprovals}</strong>{' '}
+                  {counts.pendingApprovals === 1
+                    ? 'aluno aguarda sua aprovação.'
+                    : 'alunos aguardam sua aprovação.'}
+                </span>
+              </div>
+              <Link
+                to="/professor/aprovacoes"
+                className="inline-flex items-center gap-1 font-bold text-amber-900 underline"
+              >
+                Aprovar em 1 toque <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          ) : null}
+
+          {/* Alerta de alunos sem polo */}
+          {canManage && counts.sem_polo > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-amber-700" />
+                <span>
+                  <strong>Atenção:</strong>{' '}
+                  <strong className="tabular-nums">{counts.sem_polo}</strong>{' '}
+                  {counts.sem_polo === 1
+                    ? 'aluno está sem polo vinculado.'
+                    : 'alunos estão sem polo vinculado.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setQuickFilter(quickFilter === 'sem_polo' ? 'ativos' : 'sem_polo')
+                }
+                className="min-h-9 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+              >
+                {quickFilter === 'sem_polo' ? 'Voltar aos Ativos' : 'Ver Sem Polo'}
+              </button>
+            </div>
+          ) : null}
+
+          {/* Contadores e Filtros Rápidos */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+            {(
+              [
+                { key: 'ativos', label: 'Ativos', count: counts.ativos },
+                { key: 'inativos', label: 'Inativos', count: counts.inativos },
+                { key: 'pagos', label: 'Pagaram', count: counts.pagos },
+                { key: 'nao_pagos', label: 'Não Pagaram', count: counts.nao_pagos },
+                ...(canManage
+                  ? ([{ key: 'sem_polo', label: 'Sem Polo', count: counts.sem_polo }] as const)
+                  : []),
+                { key: 'todos', label: 'Todos', count: counts.all },
+              ] as const
+            ).map((pill) => {
+              const active = quickFilter === pill.key;
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => setQuickFilter(pill.key)}
+                  className={`flex min-h-14 flex-col items-start justify-center rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                    active
+                      ? 'border-[#C81E1E] bg-[#C81E1E] text-white'
+                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  <span
+                    className={`text-[11px] font-semibold uppercase ${
+                      active ? 'text-red-100' : 'text-slate-500'
+                    }`}
+                  >
+                    {pill.label}
+                  </span>
+                  <span className="tabular-nums text-xl font-extrabold">{pill.count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Busca + Filtro por Faixa */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="relative sm:col-span-2">
+              <Search className="pointer-events-none absolute top-3.5 left-3 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar aluno por nome, telefone ou e-mail..."
+                className="min-h-11 w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900"
+              />
+            </div>
+
+            <select
+              value={beltFilter}
+              onChange={(e) => setBeltFilter(e.target.value)}
+              className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
+            >
+              <option value="all">Todas as Faixas</option>
+              {BELT_OPTIONS.map((b) => (
+                <option key={b.value} value={b.value}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Lista */}
+          {loadingStudents ? (
+            <CardSkeleton rows={5} />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              title="Nenhum aluno neste filtro"
+              description="Altere os filtros acima ou cadastre um novo aluno no polo."
+            />
+          ) : (
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 uppercase">
+                    <tr>
+                      <th className="px-5 py-3">Aluno</th>
+                      <th className="px-4 py-3">Graduação</th>
+                      <th className="px-4 py-3">Frequência</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Mensalidade</th>
+                      <th className="px-5 py-3 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filtered.map((s) => {
+                      const missingPolo = !s.poloId;
+                      return (
+                        <tr
+                          key={s.id}
+                          className={
+                            missingPolo ? 'bg-amber-50/40 hover:bg-amber-50/80' : 'hover:bg-slate-50/70'
+                          }
+                        >
+                          <td className="px-5 py-3.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailStudent(s)}
+                              className="text-left font-bold text-slate-900 hover:text-[#C81E1E]"
+                            >
+                              {s.fullName}
+                            </button>
+                            <p className="text-xs text-slate-500">{s.phone || s.email}</p>
+                            {missingPolo ? (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                <AlertTriangle className="h-3 w-3" />
+                                Atenção: Sem polo
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <BeltBadge belt={s.currentBelt} stripes={s.stripes} compact />
+                            <p className="tabular-nums mt-1 text-[11px] text-slate-500">
+                              Desde {formatDateBR(s.currentBeltDate)}
+                            </p>
+                          </td>
+                          <td className="tabular-nums px-4 py-3.5 text-xs text-slate-700">
+                            <span className="font-bold text-slate-900">
+                              {s.classesSinceLastBelt}
+                            </span>{' '}
+                            na faixa • {s.totalClasses} total
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <StudentStatusBadge status={s.status} />
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <PaymentStatusBadge status={s.paymentStatus} />
+                          </td>
+                          <td className="px-5 py-3.5 text-right">
+                            <div className="flex justify-end gap-2">
+                              {canManage && missingPolo ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingStudent(s);
+                                    setFormOpen(true);
+                                  }}
+                                  className="min-h-9 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                                >
+                                  Vincular Polo
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => setDetailStudent(s)}
+                                className="min-h-9 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                              >
+                                Ver Ficha
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <StudentFormModal
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        student={editingStudent}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
+        onSubmitValues={handleFormSubmit}
+      />
+
+      <StudentDetailModal
+        open={Boolean(detailStudent)}
+        onClose={() => setDetailStudent(null)}
+        student={detailStudent}
+        poloName={detailStudent?.poloId ? selectedPolo?.name ?? '' : 'Sem polo vinculado'}
+        canManage={canManage}
+        canManageFinance={canManage}
+        onEdit={(s) => {
+          setEditingStudent(s);
+          setFormOpen(true);
+        }}
+        onPromote={(s) => setPromoteStudent(s)}
+        onQuickPay={(s) => setPayStudent(s)}
+        onDelete={handleDelete}
+      />
+
+      <BeltPromotionModal
+        open={Boolean(promoteStudent)}
+        onClose={() => setPromoteStudent(null)}
+        student={promoteStudent}
+        onPromote={handlePromote}
+      />
+
+      <DirectStudentPaymentModal
+        open={Boolean(payStudent)}
+        onClose={() => setPayStudent(null)}
+        student={payStudent}
+        onConfirm={handleDirectPayment}
+      />
+    </AppShell>
+  );
+}
