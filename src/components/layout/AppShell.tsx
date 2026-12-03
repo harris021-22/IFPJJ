@@ -174,7 +174,22 @@ export function AppShell({
   useEffect(() => {
     swipeRef.current = null;
     setDragOffsetX(0);
+    setMobileDrawerOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!mobileDrawerOpen || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileDrawerOpen(false);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [mobileDrawerOpen]);
 
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     if (mobileDrawerOpen) return;
@@ -358,14 +373,17 @@ export function AppShell({
       {/* Mobile Drawer */}
       {mobileDrawerOpen ? (
         <div
-          className="fixed inset-0 z-50 flex bg-slate-950/60 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu de navegação"
+          className="fixed inset-0 z-50 flex overscroll-contain bg-slate-950/60 lg:hidden"
           onClick={() => setMobileDrawerOpen(false)}
         >
           <div
-            className="flex h-full w-72 flex-col bg-[#0F172A] text-slate-100 shadow-2xl"
+            className="flex h-full max-h-dvh w-72 max-w-[85vw] flex-col overflow-hidden bg-[#0F172A] text-slate-100 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-4">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-4">
               <div className="flex items-center gap-2.5">
                 <img
                   src="/icons/logo.png"
@@ -383,7 +401,7 @@ export function AppShell({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 px-3 py-4">
+            <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 py-4 [-webkit-overflow-scrolling:touch]">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -406,7 +424,7 @@ export function AppShell({
                 );
               })}
             </nav>
-            <div className="border-t border-slate-800 p-4">
+            <div className="shrink-0 border-t border-slate-800 p-4">
               <div className="mb-3 flex items-center gap-3">
                 <StudentAvatar name={userProfile.name} photoUrl={currentAvatarUrl} size="md" />
                 <div className="min-w-0 flex-1">
