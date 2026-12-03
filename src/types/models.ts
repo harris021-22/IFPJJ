@@ -164,7 +164,7 @@ export interface DailyQrCode {
   createdAt?: Timestamp;
 }
 
-export type AttendanceMethod = 'qr' | 'checkin';
+export type AttendanceMethod = 'qr' | 'checkin' | 'manual';
 export type CheckInRequestStatus = 'pendente' | 'aprovado' | 'recusado';
 
 export interface ClassSchedule {
@@ -195,6 +195,7 @@ export interface CheckInRequest {
   status: CheckInRequestStatus;
   reviewedBy?: string | null;
   reviewedByName?: string | null;
+  reviewedByRole?: UserRole | null;
   reviewedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
@@ -212,8 +213,13 @@ export interface Attendance {
   scheduleId?: string | null;
   scheduleTitle?: string | null;
   scheduleTime?: string | null;
+  checkedInByUid?: string | null;
+  checkedInByName?: string | null;
+  checkedInByRole?: UserRole | null;
   approvedBy?: string | null;
   approvedByName?: string | null;
+  approvedByRole?: UserRole | null;
+  isRetroactive?: boolean;
   createdAt?: Timestamp;
 }
 

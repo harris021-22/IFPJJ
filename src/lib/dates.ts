@@ -31,6 +31,25 @@ export function getTodayDateString(baseDate = new Date()): string {
 }
 
 /**
+ * Desloca uma data YYYY-MM-DD em `deltaDays` dias e retorna no formato YYYY-MM-DD.
+ */
+export function shiftDateString(dateStr: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) {
+    const fallback = new Date();
+    fallback.setDate(fallback.getDate() + deltaDays);
+    return getTodayDateString(fallback);
+  }
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  d.setDate(d.getDate() + deltaDays);
+  return getTodayDateString(d);
+}
+
+export function getYesterdayDateString(baseDate = new Date()): string {
+  return shiftDateString(getTodayDateString(baseDate), -1);
+}
+
+/**
  * Retorna o mês de referência atual no formato YYYY-MM.
  */
 export function getCurrentMonthString(baseDate = new Date()): string {

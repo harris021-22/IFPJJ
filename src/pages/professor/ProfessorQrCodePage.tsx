@@ -6,13 +6,20 @@ import {
   CheckCheck,
   CheckCircle2,
   Clock,
+  Plus,
   QrCode,
+  RotateCcw,
   UserCheck,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
-import { formatDateTimeBR, getTodayDateString } from '../../lib/dates';
+import {
+  canStaffUndoAttendanceRecord,
+  formatAttendanceProvenance,
+  getAttendanceMethodBadge,
+} from '../../lib/attendance';
+import { formatDateBR, formatDateTimeBR, getTodayDateString } from '../../lib/dates';
 import {
   approveAllPendingCheckInRequests,
   approveCheckInRequest,
@@ -21,10 +28,15 @@ import {
   rejectCheckInRequest,
   subscribePoloTodayCheckInRequests,
   subscribeTodayAttendances,
+  undoAttendance,
+  undoCheckInRequestDecision,
 } from '../../services/attendance';
-import type { Attendance, CheckInRequest, DailyQrCode } from '../../types/models';
+import { listStudentsByPolo } from '../../services/students';
+import { isStaffOnlyRole } from '../../services/users';
+import type { Attendance, CheckInRequest, DailyQrCode, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DailyQrDisplay } from '../../components/qr/DailyQrDisplay';
+import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { useToast } from '../../components/ui/Toast';
@@ -44,7 +56,10 @@ export function ProfessorQrCodePage() {
   const [generating, setGenerating] = useState(false);
   const [todayAttendances, setTodayAttendances] = useState<Attendance[]>([]);
   const [checkInRequests, setCheckInRequests] = useState<CheckInRequest[]>([]);
+  const [poloStudents, setPoloStudents] = useState<Student[]>([]);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
   const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const [undoingAttendanceId, setUndoingAttendanceId] = useState<string | null>(null);
   const [approvingAll, setApprovingAll] = useState(false);
 
   const today = getTodayDateString();
@@ -63,6 +78,18 @@ export function ProfessorQrCodePage() {
       })
       .finally(() => {
         if (active) setLoadingQr(false);
+      });
+
+    listStudentsByPolo(selectedPoloId)
+      .then((list) => {
+        if (active) {
+          setPoloStudents(
+            list.filter((s) => s.memberRole === 'developer' || !isStaffOnlyRole(s.memberRole)),
+          );
+        }
+      })
+      .catch(() => {
+        if (active) setPoloStudents([]);
       });
 
     const unsubAtt = subscribeTodayAttendances(
@@ -160,6 +187,39 @@ export function ProfessorQrCodePage() {
       showToast('Erro ao aprovar todas as presenças.', 'error');
     } finally {
       setApprovingAll(false);
+    }
+  };
+
+  const handleUndoRejectedRequest = async (req: CheckInRequest) => {
+    setBusyRequestId(req.id);
+    try {
+      await undoCheckInRequestDecision(req);
+      showToast(`Check-in de ${req.studentName} voltou para pendente.`, 'info');
+    } catch {
+      showToast('Erro ao desfazer recusa do check-in.', 'error');
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleUndoAttendance = async (att: Attendance) => {
+    if (!userProfile) return;
+    if (
+      !window.confirm(
+        `Desfazer a presença de ${att.studentName} em ${formatDateBR(att.date)}? A aula será descontada da contagem.`,
+      )
+    ) {
+      return;
+    }
+    setUndoingAttendanceId(att.id);
+    try {
+      await undoAttendance({ attendance: att, actor: userProfile });
+      showToast(`Presença de ${att.studentName} desfeita.`, 'info');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao desfazer presença.';
+      showToast(msg, 'error');
+    } finally {
+      setUndoingAttendanceId(null);
     }
   };
 
@@ -300,13 +360,25 @@ export function ProfessorQrCodePage() {
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {rejectedRequests.map((req) => (
-                      <span
+                      <div
                         key={req.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-800"
+                        className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-800"
                       >
-                        <X className="h-3.5 w-3.5" />
-                        {req.studentName} ({req.scheduleTitle})
-                      </span>
+                        <X className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {req.studentName} ({req.scheduleTitle})
+                          {req.reviewedByName ? ` • Recusado por ${req.reviewedByName}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyRequestId === req.id || approvingAll}
+                          onClick={() => handleUndoRejectedRequest(req)}
+                          className="inline-flex items-center gap-1 rounded border border-red-300 bg-white px-1.5 py-0.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-60"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Desfazer
+                        </button>
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -326,14 +398,26 @@ export function ProfessorQrCodePage() {
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2">
-              <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">Presenças Confirmadas</h2>
-                  <p className="text-xs text-slate-500">QR Code e check-ins aprovados hoje</p>
+                  <p className="text-xs text-slate-500">
+                    QR Code, check-ins e lançamentos manuais hoje
+                  </p>
                 </div>
-                <span className="tabular-nums rounded-lg bg-emerald-50 px-2.5 py-1 text-sm font-extrabold text-emerald-700">
-                  {todayAttendances.length}
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setManualModalOpen(true)}
+                    className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 py-1 text-xs font-bold text-white hover:bg-slate-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Presença Manual
+                  </button>
+                  <span className="tabular-nums rounded-lg bg-emerald-50 px-2.5 py-1 text-sm font-extrabold text-emerald-700">
+                    {todayAttendances.length}
+                  </span>
+                </div>
               </div>
 
               {todayAttendances.length === 0 ? (
@@ -342,49 +426,92 @@ export function ProfessorQrCodePage() {
                 </p>
               ) : (
                 <ul className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
-                  {todayAttendances.map((att) => (
-                    <li
-                      key={att.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                          <span className="truncate text-sm font-semibold text-slate-900">
-                            {att.studentName}
-                          </span>
-                        </div>
-                        {att.scheduleTitle ? (
+                  {todayAttendances.map((att) => {
+                    const badge = getAttendanceMethodBadge(att);
+                    const provenance = formatAttendanceProvenance(att);
+                    const canUndo = canStaffUndoAttendanceRecord(userProfile, att);
+                    return (
+                      <li
+                        key={att.id}
+                        className="flex items-start justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                            <span className="truncate text-sm font-semibold text-slate-900">
+                              {att.studentName}
+                            </span>
+                          </div>
+                          {att.scheduleTitle ? (
+                            <p className="mt-0.5 pl-6 text-[11px] font-medium text-slate-600">
+                              {att.scheduleTitle}
+                              {att.scheduleTime ? ` • ${att.scheduleTime}` : ''}
+                            </p>
+                          ) : null}
                           <p className="mt-0.5 pl-6 text-[11px] text-slate-500">
-                            {att.scheduleTitle}
-                            {att.scheduleTime ? ` • ${att.scheduleTime}` : ''}
+                            {provenance.compactSummary}
                           </p>
-                        ) : null}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                            att.method === 'checkin'
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {att.method === 'checkin' ? 'Check-in' : 'QR'}
-                        </span>
-                        <span className="tabular-nums text-[11px] text-slate-500">
-                          {att.createdAt
-                            ? formatDateTimeBR(att.createdAt).split(' às ')[1]
-                            : 'Agora'}
-                        </span>
-                      </div>
-                    </li>
-                  ))}
+                        </div>
+                        <div className="flex shrink-0 flex-col items-end gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                            {badge.isRetroactive ? (
+                              <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                                Retroativa
+                              </span>
+                            ) : null}
+                            <span className="tabular-nums text-[11px] text-slate-500">
+                              {att.createdAt
+                                ? formatDateTimeBR(att.createdAt).split(' às ')[1]
+                                : 'Agora'}
+                            </span>
+                          </div>
+                          {canUndo ? (
+                            <button
+                              type="button"
+                              disabled={undoingAttendanceId === att.id}
+                              onClick={() => handleUndoAttendance(att)}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              {undoingAttendanceId === att.id ? '...' : 'Desfazer'}
+                            </button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
           </div>
         </div>
       )}
+
+      <ManualAttendanceModal
+        open={manualModalOpen}
+        onClose={() => setManualModalOpen(false)}
+        students={poloStudents}
+        poloName={selectedPolo?.name}
+        onChanged={(res) => {
+          setPoloStudents((prev) =>
+            prev.map((item) =>
+              item.id === res.studentId
+                ? {
+                    ...item,
+                    totalClasses: res.totalClasses,
+                    classesSinceLastBelt: res.classesSinceLastBelt,
+                    lastCheckInDate: res.lastCheckInDate,
+                  }
+                : item,
+            ),
+          );
+        }}
+      />
     </AppShell>
   );
 }

@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react';
 import { Award, Calendar, CreditCard } from 'lucide-react';
 import { PAYMENT_METHOD_LABELS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import {
+  formatAttendanceProvenance,
+  getAttendanceMethodBadge,
+} from '../../lib/attendance';
 import { formatBRL } from '../../lib/currency';
 import { formatDateBR, formatMonthBR } from '../../lib/dates';
 import { listStudentAttendances } from '../../services/attendance';
@@ -111,25 +115,43 @@ export function StudentHistoryPage() {
             {attendances.length === 0 ? (
               <p className="text-sm text-slate-500">Nenhum check-in registrado ainda.</p>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {attendances.map((att) => (
-                  <span
-                    key={att.id}
-                    className="tabular-nums inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800"
-                  >
-                    <span>{formatDateBR(att.date)}</span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                        att.method === 'checkin'
-                          ? 'bg-blue-100 text-blue-800'
-                          : 'bg-slate-200 text-slate-600'
-                      }`}
+              <ul className="space-y-2">
+                {attendances.map((att) => {
+                  const badge = getAttendanceMethodBadge(att);
+                  const provenance = formatAttendanceProvenance(att);
+                  return (
+                    <li
+                      key={att.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"
                     >
-                      {att.method === 'checkin' ? 'Check-in' : 'QR'}
-                    </span>
-                  </span>
-                ))}
-              </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="tabular-nums font-bold text-slate-900">
+                            {formatDateBR(att.date)}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                          {badge.isRetroactive ? (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                              Retroativa
+                            </span>
+                          ) : null}
+                        </div>
+                        {att.scheduleTitle ? (
+                          <p className="mt-0.5 font-medium text-slate-700">
+                            {att.scheduleTitle}
+                            {att.scheduleTime ? ` • ${att.scheduleTime}` : ''}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="text-slate-500">{provenance.compactSummary}</span>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
 

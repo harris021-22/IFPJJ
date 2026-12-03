@@ -21,13 +21,15 @@ import {
   WEEKDAYS,
 } from '../../lib/schedules';
 import {
+  cancelPendingCheckInRequest,
   performQrCheckIn,
   submitStudentCheckInRequest,
+  subscribeStudentTodayAttendance,
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
 import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { subscribeClassSchedulesByPolo } from '../../services/schedules';
-import type { BillingSettings, CheckInRequest, ClassSchedule } from '../../types/models';
+import type { Attendance, BillingSettings, CheckInRequest, ClassSchedule } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { QrScanner } from '../../components/qr/QrScanner';
@@ -52,13 +54,17 @@ export function StudentCheckInPage() {
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [todayRequest, setTodayRequest] = useState<CheckInRequest | null>(null);
+  const [todayAttendance, setTodayAttendance] = useState<Attendance | null>(null);
+  const [attendanceLoaded, setAttendanceLoaded] = useState(false);
+  const [cancelingRequest, setCancelingRequest] = useState(false);
   const [submittingScheduleId, setSubmittingScheduleId] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const refreshedDateRef = useRef<string | null>(null);
 
   const today = getTodayDateString(now);
-  const alreadyCheckedIn =
-    studentProfile?.lastCheckInDate === today || todayRequest?.status === 'aprovado';
+  const alreadyCheckedIn = attendanceLoaded
+    ? Boolean(todayAttendance) || todayRequest?.status === 'aprovado'
+    : studentProfile?.lastCheckInDate === today || todayRequest?.status === 'aprovado';
 
   // Atualiza o relógio a cada 30s para abrir/fechar janelas de aula automaticamente
   useEffect(() => {
@@ -104,11 +110,30 @@ export function StudentCheckInPage() {
       },
     );
 
+    const unsubAttendance = subscribeStudentTodayAttendance(
+      studentProfile.id,
+      today,
+      (att) => {
+        setTodayAttendance(att);
+        setAttendanceLoaded(true);
+        const shouldRefreshAdded = Boolean(att) && studentProfile.lastCheckInDate !== today;
+        const shouldRefreshRemoved = !att && studentProfile.lastCheckInDate === today;
+        if ((shouldRefreshAdded || shouldRefreshRemoved) && refreshedDateRef.current !== `${today}_${Boolean(att)}`) {
+          refreshedDateRef.current = `${today}_${Boolean(att)}`;
+          void refreshStudentProfile();
+        }
+      },
+      () => {
+        setAttendanceLoaded(true);
+      },
+    );
+
     const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
 
     return () => {
       unsubSchedules();
       unsubRequest();
+      unsubAttendance();
       unsubBilling();
     };
   }, [studentProfile?.id, studentProfile?.poloId, studentProfile?.lastCheckInDate, today, refreshStudentProfile]);
@@ -145,6 +170,19 @@ export function StudentCheckInPage() {
       showToast(message, 'error');
     } finally {
       setSubmittingScheduleId(null);
+    }
+  };
+
+  const handleCancelPendingRequest = async () => {
+    if (!todayRequest || todayRequest.status !== 'pendente') return;
+    setCancelingRequest(true);
+    try {
+      await cancelPendingCheckInRequest(todayRequest.id);
+      showToast('Solicitação de check-in desfeita.', 'info');
+    } catch {
+      showToast('Não foi possível desfazer a solicitação.', 'error');
+    } finally {
+      setCancelingRequest(false);
     }
   };
 
@@ -274,14 +312,25 @@ export function StudentCheckInPage() {
                       ({todayRequest.scheduleTime}). Assim que o professor aprovar, sua frequência
                       será atualizada automaticamente.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('qr')}
-                      className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-amber-300 bg-white px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
-                    >
-                      <QrCode className="h-4 w-4" />
-                      Ou confirmar na hora via QR Code
-                    </button>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={cancelingRequest}
+                        onClick={handleCancelPendingRequest}
+                        className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        {cancelingRequest ? 'Desfazendo...' : 'Desfazer solicitação'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('qr')}
+                        className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-amber-300 bg-white px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        <QrCode className="h-4 w-4" />
+                        Ou confirmar na hora via QR Code
+                      </button>
+                    </div>
                   </div>
                 ) : todayRequest?.status === 'recusado' ? (
                   <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center">

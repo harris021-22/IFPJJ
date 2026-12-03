@@ -21,6 +21,7 @@ import type { Polo, Student, UserProfile } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { StudentDetailModal } from '../../components/students/StudentDetailModal';
 import { StudentFormModal } from '../../components/students/StudentFormModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
@@ -53,6 +54,7 @@ export function AdminStudentsPage() {
   const [detailStudent, setDetailStudent] = useState<Student | null>(null);
   const [promoteStudent, setPromoteStudent] = useState<Student | null>(null);
   const [payStudent, setPayStudent] = useState<Student | null>(null);
+  const [manualAttendanceStudent, setManualAttendanceStudent] = useState<Student | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -507,6 +509,15 @@ export function AdminStudentsPage() {
                               Aprovar
                             </button>
                           ) : null}
+                          {hasValidPolo(s) && s.status === 'ativo' ? (
+                            <button
+                              type="button"
+                              onClick={() => setManualAttendanceStudent(s)}
+                              className="min-h-8 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+                            >
+                              + Presença
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => setDetailStudent(s)}
@@ -544,6 +555,10 @@ export function AdminStudentsPage() {
         }
         canManage
         canManageFinance
+        canManageAttendance={Boolean(detailStudent && hasValidPolo(detailStudent))}
+        onAttendanceChanged={() => {
+          void loadData();
+        }}
         onEdit={(s) => {
           setEditingStudent(s);
           setFormOpen(true);
@@ -567,6 +582,20 @@ export function AdminStudentsPage() {
         onClose={() => setPayStudent(null)}
         student={payStudent}
         onConfirm={handleDirectPayment}
+      />
+
+      <ManualAttendanceModal
+        open={Boolean(manualAttendanceStudent)}
+        onClose={() => setManualAttendanceStudent(null)}
+        student={manualAttendanceStudent}
+        poloName={
+          manualAttendanceStudent && hasValidPolo(manualAttendanceStudent)
+            ? poloMap.get(manualAttendanceStudent.poloId) ?? 'Polo'
+            : undefined
+        }
+        onChanged={() => {
+          void loadData();
+        }}
       />
     </AppShell>
   );

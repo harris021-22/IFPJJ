@@ -1,10 +1,27 @@
-import { useEffect, useState } from 'react';
-import { Award, Calendar, CreditCard, Phone, RotateCcw, Ruler, Scale, ShieldAlert, Trash2, UserCheck } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Award,
+  Calendar,
+  CreditCard,
+  Phone,
+  Plus,
+  RotateCcw,
+  Ruler,
+  Scale,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
 import { PAYMENT_METHOD_LABELS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import {
+  canStaffUndoAttendanceRecord,
+  formatAttendanceProvenance,
+  getAttendanceMethodBadge,
+} from '../../lib/attendance';
 import { formatBRL } from '../../lib/currency';
 import { formatDateBR, formatDurationSince, formatMonthBR } from '../../lib/dates';
-import { listStudentAttendances } from '../../services/attendance';
+import { listStudentAttendances, undoAttendance } from '../../services/attendance';
 import { listStudentPayments } from '../../services/payments';
 import { listBeltHistory } from '../../services/students';
 import type { Attendance, BeltHistoryEntry, Payment, Polo, Student, UserRole } from '../../types/models';
@@ -12,6 +29,8 @@ import { BeltBadge, BeltVisualBar } from '../ui/BeltBadge';
 import { Modal } from '../ui/Modal';
 import { PaymentStatusBadge, RoleBadge, StudentStatusBadge } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
+import { useToast } from '../ui/Toast';
+import { ManualAttendanceModal, type ManualAttendanceChangedPayload } from './ManualAttendanceModal';
 
 interface StudentDetailModalProps {
   open: boolean;
@@ -22,11 +41,13 @@ interface StudentDetailModalProps {
   memberRole?: UserRole | null;
   canManage: boolean;
   canManageFinance: boolean;
+  canManageAttendance?: boolean;
   onEdit?: (student: Student) => void;
   onPromote?: (student: Student) => void;
   onQuickPay?: (student: Student) => void;
   onRestoreHistory?: (student: Student) => Promise<void> | void;
   restoringHistory?: boolean;
+  onAttendanceChanged?: (updated?: Partial<Student> & { id: string }) => void;
   onDelete?: (student: Student) => void;
 }
 
@@ -38,32 +59,62 @@ export function StudentDetailModal({
   memberRole,
   canManage,
   canManageFinance,
+  canManageAttendance = false,
   onEdit,
   onPromote,
   onQuickPay,
   onRestoreHistory,
   restoringHistory = false,
+  onAttendanceChanged,
   onDelete,
 }: StudentDetailModalProps) {
   const { userProfile } = useAuth();
+  const { showToast } = useToast();
   const [beltHistory, setBeltHistory] = useState<BeltHistoryEntry[]>([]);
   const [attendances, setAttendances] = useState<Attendance[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(false);
+  const [manualAttendanceOpen, setManualAttendanceOpen] = useState(false);
+  const [undoingAttendanceId, setUndoingAttendanceId] = useState<string | null>(null);
+  const [displayTotalClasses, setDisplayTotalClasses] = useState(0);
+  const [displayClassesSinceBelt, setDisplayClassesSinceBelt] = useState(0);
+  const [displayLastCheckInDate, setDisplayLastCheckInDate] = useState<string | null>(null);
+
+  const scopedPoloId =
+    student && (userProfile?.role === 'professor' || userProfile?.role === 'monitor')
+      ? student.poloId
+      : undefined;
+
+  const reloadAttendances = useCallback(async () => {
+    if (!student) return;
+    const atts = await listStudentAttendances(student.id, 30, { poloId: scopedPoloId }).catch(
+      () => [],
+    );
+    setAttendances(atts);
+  }, [student, scopedPoloId]);
+
+  useEffect(() => {
+    if (!open || !student) return;
+    setDisplayTotalClasses(student.totalClasses);
+    setDisplayClassesSinceBelt(student.classesSinceLastBelt);
+    setDisplayLastCheckInDate(student.lastCheckInDate ?? null);
+  }, [
+    open,
+    student,
+    student?.id,
+    student?.totalClasses,
+    student?.classesSinceLastBelt,
+    student?.lastCheckInDate,
+  ]);
 
   useEffect(() => {
     if (!open || !student) return;
     let active = true;
     setLoading(true);
 
-    const scopedPoloId =
-      userProfile?.role === 'professor' || userProfile?.role === 'monitor'
-        ? student.poloId
-        : undefined;
-
     Promise.all([
       listBeltHistory(student.id).catch(() => []),
-      listStudentAttendances(student.id, 20, { poloId: scopedPoloId }).catch(() => []),
+      listStudentAttendances(student.id, 30, { poloId: scopedPoloId }).catch(() => []),
       canManageFinance
         ? listStudentPayments(student.id, { poloId: scopedPoloId }).catch(() => [])
         : Promise.resolve([]),
@@ -78,7 +129,7 @@ export function StudentDetailModal({
     return () => {
       active = false;
     };
-  }, [open, student, canManageFinance, userProfile?.role]);
+  }, [open, student, canManageFinance, scopedPoloId]);
 
   if (!student) return null;
 
@@ -180,19 +231,19 @@ export function StudentDetailModal({
             <div className="rounded-lg bg-slate-50 p-3">
               <p className="text-[11px] font-semibold text-slate-500 uppercase">Aulas na Faixa</p>
               <p className="tabular-nums mt-1 text-lg font-extrabold text-slate-900">
-                {student.classesSinceLastBelt}
+                {displayClassesSinceBelt}
               </p>
             </div>
             <div className="rounded-lg bg-slate-50 p-3">
               <p className="text-[11px] font-semibold text-slate-500 uppercase">Total de Aulas</p>
               <p className="tabular-nums mt-1 text-lg font-extrabold text-slate-900">
-                {student.totalClasses}
+                {displayTotalClasses}
               </p>
             </div>
             <div className="rounded-lg bg-slate-50 p-3">
               <p className="text-[11px] font-semibold text-slate-500 uppercase">Último Check-in</p>
               <p className="tabular-nums mt-1 text-sm font-bold text-slate-900">
-                {student.lastCheckInDate ? formatDateBR(student.lastCheckInDate) : 'Nenhum'}
+                {displayLastCheckInDate ? formatDateBR(displayLastCheckInDate) : 'Nenhum'}
               </p>
             </div>
           </div>
@@ -274,23 +325,124 @@ export function StudentDetailModal({
 
             {/* Presenças recentes */}
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="mb-3 flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-slate-700" />
-                <h3 className="text-sm font-bold text-slate-900">Últimas Presenças</h3>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-slate-700" />
+                  <h3 className="text-sm font-bold text-slate-900">Últimas Presenças</h3>
+                </div>
+                {canManageAttendance && student.status === 'ativo' && student.poloId ? (
+                  <button
+                    type="button"
+                    onClick={() => setManualAttendanceOpen(true)}
+                    className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Lançar Presença
+                  </button>
+                ) : null}
               </div>
               {attendances.length === 0 ? (
                 <p className="text-xs text-slate-500">Nenhum check-in registrado ainda.</p>
               ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {attendances.slice(0, 14).map((att) => (
-                    <span
-                      key={att.id}
-                      className="tabular-nums rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700"
-                    >
-                      {formatDateBR(att.date)}
-                    </span>
-                  ))}
-                </div>
+                <ul className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                  {attendances.map((att) => {
+                    const badge = getAttendanceMethodBadge(att);
+                    const provenance = formatAttendanceProvenance(att);
+                    const canUndo =
+                      canManageAttendance &&
+                      canStaffUndoAttendanceRecord(userProfile, att);
+                    return (
+                      <li
+                        key={att.id}
+                        className="flex items-start justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="tabular-nums text-xs font-bold text-slate-900">
+                              {formatDateBR(att.date)}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                            {badge.isRetroactive ? (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                                Retroativa
+                              </span>
+                            ) : null}
+                          </div>
+                          {att.scheduleTitle ? (
+                            <p className="mt-0.5 truncate text-[11px] font-medium text-slate-700">
+                              {att.scheduleTitle}
+                              {att.scheduleTime ? ` • ${att.scheduleTime}` : ''}
+                            </p>
+                          ) : null}
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {provenance.compactSummary}
+                          </p>
+                        </div>
+
+                        {canUndo ? (
+                          <button
+                            type="button"
+                            disabled={undoingAttendanceId === att.id}
+                            onClick={async () => {
+                              if (!userProfile) return;
+                              if (
+                                !window.confirm(
+                                  `Desfazer a presença de ${student.fullName} em ${formatDateBR(att.date)}? A aula será descontada da contagem.`,
+                                )
+                              ) {
+                                return;
+                              }
+                              setUndoingAttendanceId(att.id);
+                              try {
+                                const res = await undoAttendance({
+                                  attendance: att,
+                                  actor: userProfile,
+                                });
+                                await reloadAttendances();
+                                if (res.updatedCounters) {
+                                  setDisplayTotalClasses(res.updatedCounters.totalClasses);
+                                  setDisplayClassesSinceBelt(
+                                    res.updatedCounters.classesSinceLastBelt,
+                                  );
+                                  setDisplayLastCheckInDate(
+                                    res.updatedCounters.lastCheckInDate,
+                                  );
+                                  onAttendanceChanged?.({
+                                    id: student.id,
+                                    ...res.updatedCounters,
+                                  });
+                                } else {
+                                  onAttendanceChanged?.();
+                                }
+                                showToast(
+                                  `Presença de ${formatDateBR(att.date)} desfeita.`,
+                                  'info',
+                                );
+                              } catch (err: unknown) {
+                                const msg =
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Erro ao desfazer presença.';
+                                showToast(msg, 'error');
+                              } finally {
+                                setUndoingAttendanceId(null);
+                              }
+                            }}
+                            title="Desfazer presença"
+                            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-[11px] font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            {undoingAttendanceId === att.id ? '...' : 'Desfazer'}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </div>
           </div>
@@ -347,6 +499,30 @@ export function StudentDetailModal({
           </div>
         ) : null}
       </div>
+
+      <ManualAttendanceModal
+        open={manualAttendanceOpen}
+        onClose={() => setManualAttendanceOpen(false)}
+        student={{
+          ...student,
+          totalClasses: displayTotalClasses,
+          classesSinceLastBelt: displayClassesSinceBelt,
+          lastCheckInDate: displayLastCheckInDate,
+        }}
+        poloName={poloName}
+        onChanged={(res: ManualAttendanceChangedPayload) => {
+          setDisplayTotalClasses(res.totalClasses);
+          setDisplayClassesSinceBelt(res.classesSinceLastBelt);
+          setDisplayLastCheckInDate(res.lastCheckInDate);
+          void reloadAttendances();
+          onAttendanceChanged?.({
+            id: res.studentId,
+            totalClasses: res.totalClasses,
+            classesSinceLastBelt: res.classesSinceLastBelt,
+            lastCheckInDate: res.lastCheckInDate,
+          });
+        }}
+      />
     </Modal>
   );
 }

@@ -1,0 +1,346 @@
+import {
+  BILLING_DUE_DAY,
+  evaluateMemberCheckInAccess,
+  getBrasiliaDateParts,
+} from './billing';
+import type {
+  Attendance,
+  AttendanceMethod,
+  BillingSettings,
+  Student,
+  UserProfile,
+  UserRole,
+} from '../types/models';
+
+export interface AttendanceMethodBadgeInfo {
+  method: AttendanceMethod;
+  label: string;
+  className: string;
+  isRetroactive: boolean;
+}
+
+export interface AttendanceProvenanceInfo {
+  checkInText: string;
+  approvalText: string | null;
+  compactSummary: string;
+}
+
+export interface ManualAttendanceBillingWarning {
+  hasWarning: boolean;
+  isOverdue: boolean;
+  title: string;
+  message: string;
+}
+
+export function canStaffManageStudentAttendance(
+  actor: UserProfile | null | undefined,
+  student: Pick<Student, 'id' | 'uid' | 'poloId' | 'status'> | null | undefined,
+): boolean {
+  if (!actor || !student || !student.poloId) return false;
+  if (actor.role === 'admin' || actor.role === 'developer') return true;
+  if (actor.role === 'professor') {
+    return actor.poloIds.includes(student.poloId);
+  }
+  if (actor.role === 'monitor') {
+    const isSelf = student.id === actor.uid || student.uid === actor.uid;
+    return !isSelf && actor.poloIds.includes(student.poloId);
+  }
+  return false;
+}
+
+export function canStaffUndoAttendanceRecord(
+  actor: UserProfile | null | undefined,
+  attendance: Pick<Attendance, 'studentId' | 'studentUid' | 'poloId'> | null | undefined,
+): boolean {
+  if (!actor || !attendance || !attendance.poloId) return false;
+  if (actor.role === 'admin' || actor.role === 'developer') return true;
+  if (actor.role === 'professor') {
+    return actor.poloIds.includes(attendance.poloId);
+  }
+  if (actor.role === 'monitor') {
+    const isSelf =
+      attendance.studentId === actor.uid || attendance.studentUid === actor.uid;
+    return !isSelf && actor.poloIds.includes(attendance.poloId);
+  }
+  return false;
+}
+
+const ROLE_PREFIX_MAP: Record<UserRole, { prefix: string; alreadyRegex: RegExp }> = {
+  professor: {
+    prefix: 'Prof.',
+    alreadyRegex: /^(prof\.?|professor(a)?)\b/i,
+  },
+  monitor: {
+    prefix: 'Monitor(a)',
+    alreadyRegex: /^monitor(a)?\b/i,
+  },
+  admin: {
+    prefix: 'Admin',
+    alreadyRegex: /^(admin|administrador(a)?)\b/i,
+  },
+  developer: {
+    prefix: 'Coord.',
+    alreadyRegex: /^(coord\.?|dev|desenvolvedor)\b/i,
+  },
+  aluno: {
+    prefix: 'Aluno(a)',
+    alreadyRegex: /^aluno(a)?\b/i,
+  },
+};
+
+export function formatActorWithRole(
+  name?: string | null,
+  role?: UserRole | null,
+): string {
+  const cleanName = (name ?? '').trim();
+  if (!cleanName) return 'Equipe';
+  if (!role || !(role in ROLE_PREFIX_MAP)) return cleanName;
+  const { prefix, alreadyRegex } = ROLE_PREFIX_MAP[role];
+  if (alreadyRegex.test(cleanName)) return cleanName;
+  return `${prefix} ${cleanName}`;
+}
+
+export function resolveAttendanceMethod(
+  att: Pick<Attendance, 'method' | 'qrToken'>,
+): AttendanceMethod {
+  if (att.method === 'manual' || att.method === 'checkin' || att.method === 'qr') {
+    return att.method;
+  }
+  return att.qrToken ? 'qr' : 'checkin';
+}
+
+export function getAttendanceMethodBadge(
+  att: Pick<Attendance, 'method' | 'isRetroactive' | 'qrToken'>,
+): AttendanceMethodBadgeInfo {
+  const method = resolveAttendanceMethod(att);
+  const isRetroactive = method === 'manual' && Boolean(att.isRetroactive);
+
+  if (method === 'manual') {
+    return {
+      method,
+      label: 'Manual',
+      className: 'bg-violet-100 text-violet-800',
+      isRetroactive,
+    };
+  }
+
+  if (method === 'checkin') {
+    return {
+      method,
+      label: 'Check-in',
+      className: 'bg-blue-100 text-blue-800',
+      isRetroactive: false,
+    };
+  }
+
+  return {
+    method: 'qr',
+    label: 'QR Code',
+    className: 'bg-slate-200 text-slate-700',
+    isRetroactive: false,
+  };
+}
+
+export function formatAttendanceProvenance(
+  att: Pick<
+    Attendance,
+    | 'method'
+    | 'studentName'
+    | 'checkedInByName'
+    | 'checkedInByRole'
+    | 'approvedByName'
+    | 'approvedByRole'
+    | 'qrToken'
+  >,
+): AttendanceProvenanceInfo {
+  const method = resolveAttendanceMethod(att);
+  const studentDisplay = (att.checkedInByName || att.studentName || 'Aluno').trim();
+
+  if (method === 'manual') {
+    const actorDisplay = formatActorWithRole(
+      att.approvedByName || att.checkedInByName || 'Equipe',
+      att.approvedByRole ?? att.checkedInByRole ?? null,
+    );
+    return {
+      checkInText: 'Lançamento manual',
+      approvalText: `Por ${actorDisplay}`,
+      compactSummary: `Lançado por ${actorDisplay}`,
+    };
+  }
+
+  if (method === 'checkin') {
+    const isSelfApproved = Boolean(att.approvedByName?.includes('Autoaprovado'));
+    const checkInText = `Check-in: ${studentDisplay}`;
+    if (isSelfApproved) {
+      return {
+        checkInText,
+        approvalText: 'Autoaprovado',
+        compactSummary: `${checkInText} • Autoaprovado`,
+      };
+    }
+    if (att.approvedByName) {
+      const approverDisplay = formatActorWithRole(
+        att.approvedByName,
+        att.approvedByRole ?? null,
+      );
+      return {
+        checkInText,
+        approvalText: `Aprovado por ${approverDisplay}`,
+        compactSummary: `${checkInText} • Aprovado por ${approverDisplay}`,
+      };
+    }
+    return {
+      checkInText,
+      approvalText: null,
+      compactSummary: checkInText,
+    };
+  }
+
+  const checkInText = `QR Code: ${studentDisplay}`;
+  if (att.approvedByName) {
+    const approverDisplay = formatActorWithRole(
+      att.approvedByName,
+      att.approvedByRole ?? null,
+    );
+    return {
+      checkInText,
+      approvalText: approverDisplay,
+      compactSummary: `${checkInText} • ${approverDisplay}`,
+    };
+  }
+  return {
+    checkInText,
+    approvalText: null,
+    compactSummary: checkInText,
+  };
+}
+
+export function getManualAttendanceBillingWarning(params: {
+  student: Student;
+  billingSettings?: BillingSettings | null;
+  now?: Date;
+}): ManualAttendanceBillingWarning {
+  const { student, billingSettings, now = new Date() } = params;
+
+  if (
+    student.billingExempt ||
+    student.paymentStatus === 'bolsista' ||
+    student.paymentStatus === 'isento' ||
+    student.paymentStatus === 'dispensado_inativo' ||
+    student.memberRole === 'admin'
+  ) {
+    return {
+      hasWarning: false,
+      isOverdue: false,
+      title: '',
+      message: '',
+    };
+  }
+
+  const accessEval = evaluateMemberCheckInAccess({
+    studentProfile: student,
+    billingSettings: billingSettings ?? null,
+    now,
+  });
+
+  const { day } = getBrasiliaDateParts(now);
+  const dueDay = student.dueDay || billingSettings?.dueDay || BILLING_DUE_DAY;
+  const pastDueDayUnpaid = student.paymentStatus !== 'pago' && day > dueDay;
+
+  if (
+    student.paymentStatus === 'atrasado' ||
+    !accessEval.allowed ||
+    accessEval.inGracePeriod ||
+    pastDueDayUnpaid
+  ) {
+    return {
+      hasWarning: true,
+      isOverdue: true,
+      title: 'Mensalidade em atraso',
+      message:
+        'Este aluno consta com a mensalidade em atraso. A presença manual ainda pode ser registrada caso o treino tenha sido autorizado.',
+    };
+  }
+
+  if (student.paymentStatus !== 'pago') {
+    return {
+      hasWarning: true,
+      isOverdue: false,
+      title: 'Mensalidade pendente no mês',
+      message:
+        'A mensalidade deste mês consta como pendente (dentro do prazo de vencimento).',
+    };
+  }
+
+  return {
+    hasWarning: false,
+    isOverdue: false,
+    title: '',
+    message: '',
+  };
+}
+
+export function computeAttendanceCountersOnAdd(params: {
+  totalClasses: number;
+  classesSinceLastBelt: number;
+  lastCheckInDate?: string | null;
+  currentBeltDate?: string | null;
+  attendanceDate: string;
+}): {
+  totalClasses: number;
+  classesSinceLastBelt: number;
+  lastCheckInDate: string;
+} {
+  const countsForBelt =
+    !params.currentBeltDate || params.attendanceDate >= params.currentBeltDate;
+
+  const totalClasses = Math.max(0, params.totalClasses) + 1;
+  const classesSinceLastBelt =
+    Math.max(0, params.classesSinceLastBelt) + (countsForBelt ? 1 : 0);
+  const lastCheckInDate =
+    !params.lastCheckInDate || params.attendanceDate > params.lastCheckInDate
+      ? params.attendanceDate
+      : params.lastCheckInDate;
+
+  return {
+    totalClasses,
+    classesSinceLastBelt,
+    lastCheckInDate,
+  };
+}
+
+export function computeAttendanceCountersOnUndo(params: {
+  totalClasses: number;
+  classesSinceLastBelt: number;
+  lastCheckInDate?: string | null;
+  currentBeltDate?: string | null;
+  removedDate: string;
+  remainingDatesDesc: string[];
+}): {
+  totalClasses: number;
+  classesSinceLastBelt: number;
+  lastCheckInDate: string | null;
+} {
+  const countedInBelt =
+    !params.currentBeltDate || params.removedDate >= params.currentBeltDate;
+
+  const totalClasses = Math.max(0, params.totalClasses - 1);
+  const classesSinceLastBelt = countedInBelt
+    ? Math.max(0, params.classesSinceLastBelt - 1)
+    : Math.max(0, params.classesSinceLastBelt);
+
+  const otherDates = params.remainingDatesDesc
+    .filter((d) => Boolean(d) && d !== params.removedDate)
+    .sort((a, b) => b.localeCompare(a));
+
+  const lastCheckInDate =
+    params.lastCheckInDate === params.removedDate
+      ? (otherDates[0] ?? null)
+      : (params.lastCheckInDate ?? otherDates[0] ?? null);
+
+  return {
+    totalClasses,
+    classesSinceLastBelt,
+    lastCheckInDate,
+  };
+}

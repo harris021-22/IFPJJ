@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -17,6 +18,13 @@ import {
   type QueryConstraint,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  canStaffManageStudentAttendance,
+  canStaffUndoAttendanceRecord,
+  computeAttendanceCountersOnAdd,
+  computeAttendanceCountersOnUndo,
+  resolveAttendanceMethod,
+} from '../lib/attendance';
 import { evaluateMemberCheckInAccess } from '../lib/billing';
 import { getEndOfTodayDate, getTodayDateString } from '../lib/dates';
 import { db } from '../lib/firebase';
@@ -32,6 +40,7 @@ import type {
   DailyQrCode,
   Student,
   UserProfile,
+  UserRole,
 } from '../types/models';
 import { getBillingSettings } from './billing';
 
@@ -54,6 +63,8 @@ function mapQr(id: string, data: Record<string, unknown>): DailyQrCode {
 }
 
 function mapAttendance(id: string, data: Record<string, unknown>): Attendance {
+  const qrToken = String(data.qrToken ?? '');
+  const rawMethod = data.method as AttendanceMethod | undefined;
   return {
     id,
     studentId: String(data.studentId ?? ''),
@@ -62,13 +73,18 @@ function mapAttendance(id: string, data: Record<string, unknown>): Attendance {
     poloId: String(data.poloId ?? ''),
     professorId: String(data.professorId ?? ''),
     date: String(data.date ?? ''),
-    qrToken: String(data.qrToken ?? ''),
-    method: (data.method as AttendanceMethod | undefined) ?? (data.qrToken ? 'qr' : 'checkin'),
+    qrToken,
+    method: resolveAttendanceMethod({ method: rawMethod, qrToken }),
     scheduleId: (data.scheduleId as string | null) ?? null,
     scheduleTitle: (data.scheduleTitle as string | null) ?? null,
     scheduleTime: (data.scheduleTime as string | null) ?? null,
+    checkedInByUid: (data.checkedInByUid as string | null) ?? null,
+    checkedInByName: (data.checkedInByName as string | null) ?? null,
+    checkedInByRole: (data.checkedInByRole as UserRole | null) ?? null,
     approvedBy: (data.approvedBy as string | null) ?? null,
     approvedByName: (data.approvedByName as string | null) ?? null,
+    approvedByRole: (data.approvedByRole as UserRole | null) ?? null,
+    isRetroactive: Boolean(data.isRetroactive ?? false),
     createdAt: data.createdAt as Timestamp | undefined,
   };
 }
@@ -88,6 +104,7 @@ function mapCheckInRequest(id: string, data: Record<string, unknown>): CheckInRe
     status: (data.status as CheckInRequestStatus) ?? 'pendente',
     reviewedBy: (data.reviewedBy as string | null) ?? null,
     reviewedByName: (data.reviewedByName as string | null) ?? null,
+    reviewedByRole: (data.reviewedByRole as UserRole | null) ?? null,
     reviewedAt: (data.reviewedAt as Timestamp | null) ?? null,
     createdAt: (data.createdAt as Timestamp | null) ?? null,
   };
@@ -180,6 +197,16 @@ export async function checkStudentCheckedInToday(
   return snap.exists();
 }
 
+export async function getAttendanceByStudentAndDate(
+  studentId: string,
+  date: string,
+): Promise<Attendance | null> {
+  const firestore = getDb();
+  const snap = await getDoc(doc(firestore, 'attendances', `${studentId}_${date}`));
+  if (!snap.exists()) return null;
+  return mapAttendance(snap.id, snap.data());
+}
+
 export async function listStudentAttendances(
   studentId: string,
   maxItems = 60,
@@ -255,6 +282,9 @@ export async function performQrCheckIn(params: {
     date: today,
     qrToken: parsed.token,
     method: 'qr',
+    checkedInByUid: userUid,
+    checkedInByName: student.fullName,
+    checkedInByRole: params.userProfile?.role ?? student.memberRole ?? 'aluno',
     createdAt: serverTimestamp(),
   });
 
@@ -457,8 +487,12 @@ export async function approveCheckInRequest(
       scheduleId: request.scheduleId,
       scheduleTitle: request.scheduleTitle,
       scheduleTime: request.scheduleTime,
+      checkedInByUid: request.studentUid ?? request.studentId,
+      checkedInByName: request.studentName,
+      checkedInByRole: 'aluno',
       approvedBy: reviewer.uid,
       approvedByName: reviewer.name,
+      approvedByRole: reviewer.role,
       createdAt: serverTimestamp(),
     });
 
@@ -474,6 +508,7 @@ export async function approveCheckInRequest(
     status: 'aprovado',
     reviewedBy: reviewer.uid,
     reviewedByName: reviewer.name,
+    reviewedByRole: reviewer.role,
     reviewedAt: serverTimestamp(),
   });
 
@@ -490,6 +525,7 @@ export async function rejectCheckInRequest(
     status: 'recusado',
     reviewedBy: reviewer.uid,
     reviewedByName: reviewer.name,
+    reviewedByRole: reviewer.role,
     reviewedAt: serverTimestamp(),
   });
 }
@@ -559,8 +595,12 @@ export async function performStaffSelfCheckIn(params: {
     scheduleId: schedule?.id ?? null,
     scheduleTitle: schedule?.title ?? 'Treino da Equipe',
     scheduleTime,
+    checkedInByUid: user.uid,
+    checkedInByName: linkedStudent?.fullName || user.name,
+    checkedInByRole: user.role,
     approvedBy: user.uid,
     approvedByName: `${user.name} (Autoaprovado)`,
+    approvedByRole: user.role,
     createdAt: serverTimestamp(),
   });
 
@@ -643,8 +683,12 @@ export async function performStaffQrCheckIn(params: {
     scheduleId: null,
     scheduleTitle: 'Treino via QR Code',
     scheduleTime: null,
+    checkedInByUid: user.uid,
+    checkedInByName: linkedStudent?.fullName || user.name,
+    checkedInByRole: user.role,
     approvedBy: user.uid,
     approvedByName: `${user.name} (Autoaprovado)`,
+    approvedByRole: user.role,
     createdAt: serverTimestamp(),
   });
 
@@ -670,4 +714,240 @@ export async function performStaffQrCheckIn(params: {
     poloId: parsed.poloId,
     updatedStudent: shouldUpdateStudent,
   };
+}
+
+export function subscribeStudentTodayAttendance(
+  studentId: string,
+  date: string,
+  onChange: (item: Attendance | null) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const firestore = getDb();
+  const ref = doc(firestore, 'attendances', `${studentId}_${date}`);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(null);
+        return;
+      }
+      onChange(mapAttendance(snap.id, snap.data()));
+    },
+    (error) => {
+      if (onError) onError(error);
+    },
+  );
+}
+
+export async function recordManualAttendance(params: {
+  student: Student;
+  date: string;
+  actor: UserProfile;
+  schedule?: ClassSchedule | null;
+}): Promise<{
+  attendanceId: string;
+  date: string;
+  isRetroactive: boolean;
+  updatedCounters: {
+    totalClasses: number;
+    classesSinceLastBelt: number;
+    lastCheckInDate: string;
+  };
+}> {
+  const firestore = getDb();
+  const { student, date, actor, schedule } = params;
+
+  if (!canStaffManageStudentAttendance(actor, student)) {
+    throw new Error('Você não tem permissão para lançar presença para este aluno.');
+  }
+
+  if (student.status !== 'ativo') {
+    throw new Error('Apenas alunos com matrícula ativa podem receber presença manual.');
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error('Informe uma data válida no formato YYYY-MM-DD.');
+  }
+
+  const today = getTodayDateString();
+  if (date > today) {
+    throw new Error('Não é possível lançar presença para uma data futura.');
+  }
+
+  const attendanceId = `${student.id}_${date}`;
+  const studentRef = doc(firestore, 'students', student.id);
+  const attRef = doc(firestore, 'attendances', attendanceId);
+  const reqRef = doc(firestore, 'checkInRequests', attendanceId);
+
+  const [studentSnap, existingAtt, existingReq] = await Promise.all([
+    getDoc(studentRef),
+    getDoc(attRef),
+    getDoc(reqRef),
+  ]);
+
+  if (!studentSnap.exists()) {
+    throw new Error(
+      'Este aluno ainda não possui ficha completa salva no banco. Salve ou vincule a ficha antes de lançar presença.',
+    );
+  }
+
+  if (existingAtt.exists()) {
+    throw new Error('Este aluno já possui presença registrada nesta data.');
+  }
+
+  const sData = studentSnap.data();
+  const updatedCounters = computeAttendanceCountersOnAdd({
+    totalClasses: Number(sData.totalClasses ?? student.totalClasses ?? 0),
+    classesSinceLastBelt: Number(
+      sData.classesSinceLastBelt ?? student.classesSinceLastBelt ?? 0,
+    ),
+    lastCheckInDate: (sData.lastCheckInDate as string | null) ?? student.lastCheckInDate ?? null,
+    currentBeltDate: String(sData.currentBeltDate ?? student.currentBeltDate ?? ''),
+    attendanceDate: date,
+  });
+
+  const isRetroactive = date < today;
+  const scheduleTime = schedule ? formatScheduleTimeRange(schedule) : null;
+
+  const batch = writeBatch(firestore);
+  batch.set(attRef, {
+    studentId: student.id,
+    studentUid: student.uid ?? null,
+    studentName: student.fullName,
+    poloId: student.poloId,
+    professorId: schedule?.professorId || student.professorId || actor.uid,
+    date,
+    qrToken: '',
+    method: 'manual',
+    scheduleId: schedule?.id ?? null,
+    scheduleTitle:
+      schedule?.title ?? (isRetroactive ? 'Presença Retroativa' : 'Presença Manual'),
+    scheduleTime,
+    checkedInByUid: actor.uid,
+    checkedInByName: actor.name,
+    checkedInByRole: actor.role,
+    approvedBy: actor.uid,
+    approvedByName: actor.name,
+    approvedByRole: actor.role,
+    isRetroactive,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.update(studentRef, {
+    classesSinceLastBelt: updatedCounters.classesSinceLastBelt,
+    totalClasses: updatedCounters.totalClasses,
+    lastCheckInDate: updatedCounters.lastCheckInDate,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (existingReq.exists()) {
+    const reqStatus = existingReq.data().status as CheckInRequestStatus | undefined;
+    if (reqStatus === 'pendente' || reqStatus === 'recusado') {
+      batch.update(reqRef, {
+        status: 'aprovado',
+        reviewedBy: actor.uid,
+        reviewedByName: actor.name,
+        reviewedByRole: actor.role,
+        reviewedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  await batch.commit();
+  return {
+    attendanceId,
+    date,
+    isRetroactive,
+    updatedCounters,
+  };
+}
+
+export async function undoAttendance(params: {
+  attendance: Pick<Attendance, 'id' | 'studentId' | 'studentUid' | 'poloId' | 'date'>;
+  actor: UserProfile;
+}): Promise<{
+  alreadyRemoved: boolean;
+  updatedCounters: {
+    totalClasses: number;
+    classesSinceLastBelt: number;
+    lastCheckInDate: string | null;
+  } | null;
+}> {
+  const firestore = getDb();
+  const { attendance, actor } = params;
+
+  if (!canStaffUndoAttendanceRecord(actor, attendance)) {
+    throw new Error('Você não tem permissão para desfazer esta presença.');
+  }
+
+  const attRef = doc(firestore, 'attendances', attendance.id);
+  const reqId = `${attendance.studentId}_${attendance.date}`;
+  const reqRef = doc(firestore, 'checkInRequests', reqId);
+  const studentRef = doc(firestore, 'students', attendance.studentId);
+
+  const isGlobalStaff = actor.role === 'admin' || actor.role === 'developer';
+
+  const [attSnap, reqSnap, studentSnap, recentAttendances] = await Promise.all([
+    getDoc(attRef),
+    getDoc(reqRef).catch(() => null),
+    getDoc(studentRef),
+    listStudentAttendances(attendance.studentId, 20, {
+      poloId: isGlobalStaff ? undefined : attendance.poloId,
+    }).catch(() => []),
+  ]);
+
+  if (!attSnap.exists()) {
+    return { alreadyRemoved: true, updatedCounters: null };
+  }
+
+  const batch = writeBatch(firestore);
+  batch.delete(attRef);
+
+  if (reqSnap && reqSnap.exists()) {
+    batch.delete(reqRef);
+  }
+
+  let updatedCounters: {
+    totalClasses: number;
+    classesSinceLastBelt: number;
+    lastCheckInDate: string | null;
+  } | null = null;
+
+  if (studentSnap.exists()) {
+    const sData = studentSnap.data();
+    updatedCounters = computeAttendanceCountersOnUndo({
+      totalClasses: Number(sData.totalClasses ?? 0),
+      classesSinceLastBelt: Number(sData.classesSinceLastBelt ?? 0),
+      lastCheckInDate: (sData.lastCheckInDate as string | null) ?? null,
+      currentBeltDate: String(sData.currentBeltDate ?? ''),
+      removedDate: attendance.date,
+      remainingDatesDesc: recentAttendances.map((item) => item.date),
+    });
+
+    batch.update(studentRef, {
+      classesSinceLastBelt: updatedCounters.classesSinceLastBelt,
+      totalClasses: updatedCounters.totalClasses,
+      lastCheckInDate: updatedCounters.lastCheckInDate,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+  return { alreadyRemoved: false, updatedCounters };
+}
+
+export async function undoCheckInRequestDecision(request: CheckInRequest): Promise<void> {
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'checkInRequests', request.id), {
+    status: 'pendente',
+    reviewedBy: null,
+    reviewedByName: null,
+    reviewedByRole: null,
+    reviewedAt: null,
+  });
+}
+
+export async function cancelPendingCheckInRequest(requestId: string): Promise<void> {
+  const firestore = getDb();
+  await deleteDoc(doc(firestore, 'checkInRequests', requestId));
 }

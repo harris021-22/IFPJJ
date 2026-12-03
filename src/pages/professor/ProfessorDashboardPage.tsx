@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   Clock,
   Plus,
   QrCode,
@@ -13,10 +14,14 @@ import {
 import { BELT_OPTIONS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
+import { canStaffManageStudentAttendance } from '../../lib/attendance';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import type { SinglePaymentValues } from '../../schemas/payment';
 import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
-import { subscribePoloTodayCheckInRequests } from '../../services/attendance';
+import {
+  subscribePoloTodayCheckInRequests,
+  subscribeTodayAttendances,
+} from '../../services/attendance';
 import { createOrUpdateDirectPayment } from '../../services/payments';
 import {
   createStudentByStaff,
@@ -27,10 +32,14 @@ import {
   updateStudent,
 } from '../../services/students';
 import { isStaffOnlyRole } from '../../services/users';
-import type { Student } from '../../types/models';
+import type { Attendance, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import {
+  ManualAttendanceModal,
+  type ManualAttendanceChangedPayload,
+} from '../../components/students/ManualAttendanceModal';
 import { StudentDetailModal } from '../../components/students/StudentDetailModal';
 import { StudentFormModal } from '../../components/students/StudentFormModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
@@ -55,6 +64,7 @@ export function ProfessorDashboardPage() {
   const [unassignedStudents, setUnassignedStudents] = useState<Student[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [pendingCheckInsCount, setPendingCheckInsCount] = useState(0);
+  const [todayAttendances, setTodayAttendances] = useState<Attendance[]>([]);
 
   const today = getTodayDateString();
 
@@ -67,6 +77,7 @@ export function ProfessorDashboardPage() {
   const [detailStudent, setDetailStudent] = useState<Student | null>(null);
   const [promoteStudent, setPromoteStudent] = useState<Student | null>(null);
   const [payStudent, setPayStudent] = useState<Student | null>(null);
+  const [manualAttendanceStudent, setManualAttendanceStudent] = useState<Student | null>(null);
 
   const loadStudents = async (poloId: string) => {
     if (!poloId) {
@@ -106,18 +117,46 @@ export function ProfessorDashboardPage() {
   }, [selectedPoloId, canManage]);
 
   useEffect(() => {
-    if (!selectedPoloId || !canManage) {
+    if (!selectedPoloId) {
       setPendingCheckInsCount(0);
+      setTodayAttendances([]);
       return;
     }
-    const unsub = subscribePoloTodayCheckInRequests(
+    const unsubReq = subscribePoloTodayCheckInRequests(
       selectedPoloId,
       today,
       (list) => setPendingCheckInsCount(list.filter((r) => r.status === 'pendente').length),
       () => setPendingCheckInsCount(0),
     );
-    return () => unsub();
-  }, [selectedPoloId, canManage, today]);
+    const unsubAtt = subscribeTodayAttendances(
+      selectedPoloId,
+      today,
+      (list) => setTodayAttendances(list),
+      () => setTodayAttendances([]),
+    );
+    return () => {
+      unsubReq();
+      unsubAtt();
+    };
+  }, [selectedPoloId, today]);
+
+  const todayAttendanceMap = useMemo(
+    () => new Map(todayAttendances.map((a) => [a.studentId, a])),
+    [todayAttendances],
+  );
+
+  const applyStudentCounters = (updated?: Partial<Student> & { id: string }) => {
+    if (!updated) {
+      void loadStudents(selectedPoloId);
+      return;
+    }
+    setStudents((prev) =>
+      prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+    );
+    setDetailStudent((prev) =>
+      prev && prev.id === updated.id ? { ...prev, ...updated } : prev,
+    );
+  };
 
   const counts = useMemo(() => {
     const active = students.filter((s) => s.status === 'ativo');
@@ -278,7 +317,7 @@ export function ProfessorDashboardPage() {
       ) : (
         <div className="space-y-5">
           {/* Alerta de check-ins aguardando aprovação hoje */}
-          {canManage && pendingCheckInsCount > 0 ? (
+          {pendingCheckInsCount > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
               <div className="flex items-center gap-2.5">
                 <Clock className="h-5 w-5 text-blue-700" />
@@ -436,6 +475,11 @@ export function ProfessorDashboardPage() {
                   <tbody className="divide-y divide-slate-100">
                     {filtered.map((s) => {
                       const missingPolo = !s.poloId;
+                      const isPresentToday =
+                        todayAttendanceMap.has(s.id) || s.lastCheckInDate === today;
+                      const canLaunchAttendance =
+                        s.status === 'ativo' &&
+                        canStaffManageStudentAttendance(userProfile, s);
                       return (
                         <tr
                           key={s.id}
@@ -480,10 +524,18 @@ export function ProfessorDashboardPage() {
                             </p>
                           </td>
                           <td className="tabular-nums px-4 py-3.5 text-xs text-slate-700">
-                            <span className="font-bold text-slate-900">
-                              {s.classesSinceLastBelt}
-                            </span>{' '}
-                            na faixa • {s.totalClasses} total
+                            <div>
+                              <span className="font-bold text-slate-900">
+                                {s.classesSinceLastBelt}
+                              </span>{' '}
+                              na faixa • {s.totalClasses} total
+                            </div>
+                            {isPresentToday ? (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Presente hoje
+                              </span>
+                            ) : null}
                           </td>
                           <td className="px-4 py-3.5">
                             <StudentStatusBadge status={s.status} />
@@ -503,6 +555,19 @@ export function ProfessorDashboardPage() {
                                   className="min-h-9 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
                                 >
                                   Vincular Polo
+                                </button>
+                              ) : null}
+                              {canLaunchAttendance ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setManualAttendanceStudent(s)}
+                                  className={`min-h-9 rounded-lg px-3 py-1.5 text-xs font-bold ${
+                                    isPresentToday
+                                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  }`}
+                                >
+                                  {isPresentToday ? 'Presença' : '+ Presença'}
                                 </button>
                               ) : null}
                               <button
@@ -545,6 +610,8 @@ export function ProfessorDashboardPage() {
           (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
         }
         canManageFinance={canManage && detailStudent?.memberRole !== 'developer'}
+        canManageAttendance={canStaffManageStudentAttendance(userProfile, detailStudent)}
+        onAttendanceChanged={applyStudentCounters}
         onEdit={
           canManage &&
           (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
@@ -580,6 +647,21 @@ export function ProfessorDashboardPage() {
         onClose={() => setPayStudent(null)}
         student={payStudent}
         onConfirm={handleDirectPayment}
+      />
+
+      <ManualAttendanceModal
+        open={Boolean(manualAttendanceStudent)}
+        onClose={() => setManualAttendanceStudent(null)}
+        student={manualAttendanceStudent}
+        poloName={selectedPolo?.name}
+        onChanged={(res: ManualAttendanceChangedPayload) => {
+          applyStudentCounters({
+            id: res.studentId,
+            totalClasses: res.totalClasses,
+            classesSinceLastBelt: res.classesSinceLastBelt,
+            lastCheckInDate: res.lastCheckInDate,
+          });
+        }}
       />
     </AppShell>
   );
