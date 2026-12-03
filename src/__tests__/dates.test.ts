@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getHeaderLogoSrc } from '../config/brand';
 import {
   buildDueDate,
   formatDateBR,
@@ -29,5 +30,17 @@ describe('Utilitários de Data — IFPJJ', () => {
     expect(isPaymentOverdue('2026-11-10', 'pendente', '2026-11-30')).toBe(true);
     expect(isPaymentOverdue('2026-11-10', 'pago', '2026-11-30')).toBe(false);
     expect(isPaymentOverdue('2026-12-05', 'pendente', '2026-11-30')).toBe(false);
+  });
+
+  it('exibe logo de Natal até 05/01/2027 e volta para a logo original a partir de 06/01/2027', () => {
+    expect(getHeaderLogoSrc(new Date('2026-12-03T14:00:00.000-03:00'))).toBe(
+      '/icons/logo-natal.jpg',
+    );
+    expect(getHeaderLogoSrc(new Date('2027-01-05T23:59:00.000-03:00'))).toBe(
+      '/icons/logo-natal.jpg',
+    );
+    expect(getHeaderLogoSrc(new Date('2027-01-06T00:01:00.000-03:00'))).toBe(
+      '/icons/logo.png',
+    );
   });
 });

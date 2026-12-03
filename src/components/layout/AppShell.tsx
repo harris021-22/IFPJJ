@@ -19,7 +19,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { BRAND } from '../../config/brand';
+import { BRAND, getHeaderLogoSrc } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   evaluateHorizontalTabSwipe,
@@ -370,7 +370,7 @@ export function AppShell({
         <div className="flex shrink-0 items-center gap-2">
           <RoleBadge role={userProfile.role} />
           <img
-            src="/icons/logo.png"
+            src={getHeaderLogoSrc()}
             alt={BRAND.shortName}
             className="h-9 w-9 rounded-full border border-slate-200 bg-white object-contain p-0.5 shadow-2xs"
           />

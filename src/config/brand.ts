@@ -6,6 +6,7 @@ import type {
   PlanInterval,
   UserRole,
 } from '../types/models';
+import { getBrasiliaDateParts } from '../lib/billing';
 
 export const BRAND = {
   shortName: 'IFPJJ',
@@ -157,3 +158,14 @@ export const CASH_SETTLEMENT_LABELS: Record<CashSettlementStatus, string> = {
   pendente_repasse: 'Pendente de repasse',
   repassado_admin: 'Repassado ao Admin',
 };
+
+export const HOLIDAY_LOGO_END_DATE = '2027-01-05';
+
+/**
+ * Retorna a logo temática de fim de ano até 05/01/2027 (horário de Brasília)
+ * e volta automaticamente para a logo original a partir de 06/01/2027.
+ */
+export function getHeaderLogoSrc(baseDate = new Date()): string {
+  const { yyyyMmDd } = getBrasiliaDateParts(baseDate);
+  return yyyyMmDd <= HOLIDAY_LOGO_END_DATE ? '/icons/logo-natal.jpg' : '/icons/logo.png';
+}
