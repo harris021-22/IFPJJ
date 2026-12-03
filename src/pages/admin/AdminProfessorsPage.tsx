@@ -12,6 +12,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import {
   BELT_OPTIONS,
@@ -19,6 +20,7 @@ import {
   ROLE_LABELS,
 } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import { canStaffManageStudentAttendance } from '../../lib/attendance';
 import { getTodayDateString } from '../../lib/dates';
 import {
   createStaffUserSchema,
@@ -44,6 +46,7 @@ import {
 import type { BeltColor, Polo, Student, UserProfile, UserRole } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { StudentDetailModal } from '../../components/students/StudentDetailModal';
 import { StudentFormModal } from '../../components/students/StudentFormModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
@@ -90,6 +93,10 @@ export function AdminProfessorsPage() {
     hasPersistedDoc: boolean;
   } | null>(null);
   const [promotingMember, setPromotingMember] = useState<{
+    user: UserProfile;
+    student: Student;
+  } | null>(null);
+  const [manualAttendanceMember, setManualAttendanceMember] = useState<{
     user: UserProfile;
     student: Student;
   } | null>(null);
@@ -712,6 +719,15 @@ export function AdminProfessorsPage() {
                   const editable = canEditTarget(member);
                   const linked = studentByUid.get(member.uid);
                   const avatarUrl = linked?.photoUrl ?? member.photoUrl;
+                  const memberStudent = buildFallbackStudent(member);
+                  const canMarkAttendance =
+                    member.active &&
+                    canStaffManageStudentAttendance(userProfile, memberStudent, {
+                      targetRole: member.role,
+                      fallbackPoloIds: member.poloIds.length
+                        ? member.poloIds
+                        : polos.map((p) => p.id),
+                    });
                   return (
                     <tr key={member.uid} className="hover:bg-slate-50/70">
                       <td className="px-5 py-3.5">
@@ -804,6 +820,21 @@ export function AdminProfessorsPage() {
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-2">
+                          {canMarkAttendance ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setManualAttendanceMember({
+                                  user: member,
+                                  student: memberStudent,
+                                })
+                              }
+                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                            >
+                              <UserCheck className="h-3.5 w-3.5" />
+                              + Presença
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => openMemberDetail(member)}
@@ -943,7 +974,7 @@ export function AdminProfessorsPage() {
                   className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
                 >
                   <option value="monitor">Monitor</option>
-                  <option value="professor">Professor Faixa Preta</option>
+                  <option value="professor">Professor</option>
                   {isDev ? <option value="admin">Administrador</option> : null}
                 </select>
               </div>
@@ -1061,7 +1092,7 @@ export function AdminProfessorsPage() {
               {...createForm.register('role')}
               className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
             >
-              <option value="professor">Professor Faixa Preta</option>
+              <option value="professor">Professor</option>
               <option value="monitor">Monitor</option>
               {isDev ? <option value="admin">Administrador</option> : null}
             </select>
@@ -1201,7 +1232,7 @@ export function AdminProfessorsPage() {
             >
               <option value="aluno">Aluno (Rebaixar)</option>
               <option value="monitor">Monitor</option>
-              <option value="professor">Professor Faixa Preta</option>
+              <option value="professor">Professor</option>
               {isDev ? <option value="admin">Administrador</option> : null}
             </select>
             <p className="mt-1 text-xs text-slate-500">
@@ -1326,6 +1357,7 @@ export function AdminProfessorsPage() {
         open={Boolean(detailMember)}
         onClose={() => setDetailMember(null)}
         student={detailMember?.student ?? null}
+        polos={polos}
         memberRole={detailMember?.user.role ?? null}
         poloName={
           detailMember?.student.poloId && poloNameMap.has(detailMember.student.poloId)
@@ -1338,6 +1370,20 @@ export function AdminProfessorsPage() {
         }
         canManage={detailMember ? canEditMemberProfile(detailMember.user) : false}
         canManageFinance={false}
+        canManageAttendance={
+          detailMember
+            ? detailMember.user.active &&
+              canStaffManageStudentAttendance(userProfile, detailMember.student, {
+                targetRole: detailMember.user.role,
+                fallbackPoloIds: detailMember.user.poloIds.length
+                  ? detailMember.user.poloIds
+                  : polos.map((p) => p.id),
+              })
+            : false
+        }
+        onAttendanceChanged={() => {
+          void loadData();
+        }}
         onEdit={
           detailMember && canEditMemberProfile(detailMember.user)
             ? () => openMemberProfileEdit(detailMember.user, detailMember.student)
@@ -1382,6 +1428,30 @@ export function AdminProfessorsPage() {
         onClose={() => setPromotingMember(null)}
         student={promotingMember?.student ?? null}
         onPromote={handlePromoteMemberBelt}
+      />
+
+      {/* Modal Presença Manual / Retroativa de Integrante */}
+      <ManualAttendanceModal
+        open={Boolean(manualAttendanceMember)}
+        onClose={() => setManualAttendanceMember(null)}
+        student={manualAttendanceMember?.student ?? null}
+        polos={polos}
+        defaultPoloId={
+          manualAttendanceMember?.student.poloId ||
+          manualAttendanceMember?.user.poloIds[0] ||
+          polos[0]?.id ||
+          ''
+        }
+        targetRole={manualAttendanceMember?.user.role ?? null}
+        poloName={
+          manualAttendanceMember?.student.poloId &&
+          poloNameMap.has(manualAttendanceMember.student.poloId)
+            ? poloNameMap.get(manualAttendanceMember.student.poloId) ?? 'Polo'
+            : undefined
+        }
+        onChanged={() => {
+          void loadData();
+        }}
       />
     </AppShell>
   );

@@ -327,11 +327,36 @@ service cloud.firestore {
         && getAfter(attPath).data.date == newDate;
     }
 
+    function canStaffUpdateMemberAttendance(studentId) {
+      let targetRole = resource.data.get('memberRole', 'aluno');
+      return isAdmin()
+        || (
+          isProfessor()
+          && (
+            isOwnStudentDoc(studentId)
+            || isDeveloperStudentDoc(resource.data)
+            || (
+              targetRole in ['aluno', 'monitor']
+              && isAssignedToPolo(resource.data.poloId)
+            )
+          )
+        )
+        || (
+          isMonitor()
+          && (
+            isOwnStudentDoc(studentId)
+            || (
+              targetRole == 'aluno'
+              && isAssignedToPolo(resource.data.poloId)
+            )
+          )
+        );
+    }
+
     function isValidStaffAttendanceCounterUpdate(studentId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       let newLastDate = request.resource.data.get('lastCheckInDate', null);
-      return isStaffOfPolo(resource.data.poloId)
-        && !(isMonitor() && isOwnStudentDoc(studentId))
+      return canStaffUpdateMemberAttendance(studentId)
         && request.resource.data.poloId == resource.data.poloId
         && changed.hasOnly(['classesSinceLastBelt', 'totalClasses', 'lastCheckInDate', 'updatedAt'])
         && request.resource.data.totalClasses is number
@@ -415,12 +440,14 @@ service cloud.firestore {
         || isAdmin()
         || (resource != null && isStaffOfPolo(resource.data.poloId))
         || (resource != null && isProfessor() && resource.data.poloId == '')
+        || (resource != null && isProfessor() && isDeveloperStudentDoc(resource.data))
         || (resource != null && isOwnStudentDoc(studentId))
       );
 
       allow list: if isAdmin()
         || isStaffOfPolo(resource.data.poloId)
         || (isProfessor() && resource.data.poloId == '')
+        || (isProfessor() && isDeveloperStudentDoc(resource.data))
         || (
           isActiveUser()
           && (
@@ -657,19 +684,12 @@ service cloud.firestore {
           )
         );
 
-      allow create: if (
-          request.resource.data.get('studentUid', null) != request.auth.uid
-          && (isAdmin() || isStaffOfPolo(request.resource.data.poloId))
-        )
+      allow create: if isAdmin()
+        || isStaffOfPolo(request.resource.data.poloId)
         || (
           request.resource.data.get('studentUid', null) == request.auth.uid
           && hasOwnCheckInBillingAccess()
-          && (
-            hasRole('admin')
-            || isDeveloper()
-            || isStaffOfPolo(request.resource.data.poloId)
-            || validStudentQrAttendance(attendanceId)
-          )
+          && validStudentQrAttendance(attendanceId)
         );
 
       allow update: if isAdmin()
@@ -680,12 +700,13 @@ service cloud.firestore {
         );
 
       allow delete: if isAdmin()
-        || (isProfessor() && isAssignedToPolo(resource.data.poloId))
+        || isStaffOfPolo(resource.data.poloId)
         || (
-          isMonitor()
-          && isAssignedToPolo(resource.data.poloId)
-          && resource.data.get('studentUid', null) != request.auth.uid
-          && resource.data.studentId != request.auth.uid
+          (isProfessor() || isMonitor())
+          && (
+            resource.data.get('studentUid', null) == request.auth.uid
+            || resource.data.studentId == request.auth.uid
+          )
         );
     }
 
@@ -910,13 +931,7 @@ service cloud.firestore {
         );
 
       allow delete: if isAdmin()
-        || (isProfessor() && isAssignedToPolo(resource.data.poloId))
-        || (
-          isMonitor()
-          && isAssignedToPolo(resource.data.poloId)
-          && resource.data.get('studentUid', null) != request.auth.uid
-          && resource.data.studentId != request.auth.uid
-        )
+        || isStaffOfPolo(resource.data.poloId)
         || (
           isActiveUser()
           && resource.data.status == 'pendente'

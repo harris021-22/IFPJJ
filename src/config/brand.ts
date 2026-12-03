@@ -126,7 +126,7 @@ export function getMaxStripesForBelt(belt: BeltColor): number {
 export const ROLE_LABELS: Record<UserRole, string> = {
   developer: 'Desenvolvedor',
   admin: 'Administrador',
-  professor: 'Professor Faixa Preta',
+  professor: 'Professor',
   monitor: 'Monitor',
   aluno: 'Aluno',
 };

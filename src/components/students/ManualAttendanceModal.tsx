@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   Calendar,
   CheckCircle2,
   Clock,
@@ -31,10 +32,17 @@ import {
 } from '../../services/attendance';
 import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { listClassSchedulesByPolo } from '../../services/schedules';
-import type { Attendance, BillingSettings, ClassSchedule, Student } from '../../types/models';
+import type {
+  Attendance,
+  BillingSettings,
+  ClassSchedule,
+  Polo,
+  Student,
+  UserRole,
+} from '../../types/models';
 import { BeltBadge } from '../ui/BeltBadge';
 import { Modal } from '../ui/Modal';
-import { PaymentStatusBadge } from '../ui/StatusBadge';
+import { PaymentStatusBadge, RoleBadge } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
 import { useToast } from '../ui/Toast';
 
@@ -50,6 +58,9 @@ interface ManualAttendanceModalProps {
   onClose: () => void;
   student?: Student | null;
   students?: Student[];
+  polos?: Polo[];
+  defaultPoloId?: string;
+  targetRole?: UserRole | null;
   poloName?: string;
   initialDate?: string;
   onChanged?: (result: ManualAttendanceChangedPayload) => void;
@@ -60,6 +71,9 @@ export function ManualAttendanceModal({
   onClose,
   student = null,
   students = [],
+  polos = [],
+  defaultPoloId,
+  targetRole = null,
   poloName,
   initialDate,
   onChanged,
@@ -71,6 +85,7 @@ export function ManualAttendanceModal({
   const yesterday = getYesterdayDateString();
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [selectedPoloId, setSelectedPoloId] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [date, setDate] = useState(initialDate ?? today);
   const [scheduleId, setScheduleId] = useState('');
@@ -84,12 +99,29 @@ export function ManualAttendanceModal({
   const [saving, setSaving] = useState(false);
   const [undoing, setUndoing] = useState(false);
 
+  const availablePolos = useMemo(() => {
+    if (!userProfile) return [];
+    const activePolos = polos.filter((p) => p.active);
+    const list = activePolos.length > 0 ? activePolos : polos;
+    if (userProfile.role === 'admin' || userProfile.role === 'developer') {
+      return list;
+    }
+    return list.filter((p) => userProfile.poloIds.includes(p.id));
+  }, [polos, userProfile]);
+
   const selectableStudents = useMemo(() => {
     if (student) return [student];
     return students
-      .filter((s) => s.status === 'ativo' && canStaffManageStudentAttendance(userProfile, s))
+      .filter(
+        (s) =>
+          s.status === 'ativo' &&
+          canStaffManageStudentAttendance(userProfile, s, {
+            targetRole: s.memberRole ?? 'aluno',
+            fallbackPoloIds: defaultPoloId ? [defaultPoloId] : availablePolos.map((p) => p.id),
+          }),
+      )
       .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-BR'));
-  }, [student, students, userProfile]);
+  }, [student, students, userProfile, defaultPoloId, availablePolos]);
 
   const filteredStudents = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -107,6 +139,9 @@ export function ManualAttendanceModal({
     return selectableStudents.find((s) => s.id === selectedStudentId) ?? null;
   }, [student, selectableStudents, selectedStudentId]);
 
+  const resolvedTargetRole: UserRole =
+    targetRole ?? activeStudent?.memberRole ?? 'aluno';
+
   useEffect(() => {
     if (!open) return;
     setDate(initialDate ?? getTodayDateString());
@@ -122,11 +157,35 @@ export function ManualAttendanceModal({
 
   useEffect(() => {
     if (!open) return;
+    const validIds = new Set(availablePolos.map((p) => p.id));
+    if (defaultPoloId && (validIds.size === 0 || validIds.has(defaultPoloId))) {
+      setSelectedPoloId(defaultPoloId);
+      return;
+    }
+    if (
+      activeStudent?.poloId &&
+      (validIds.size === 0 || validIds.has(activeStudent.poloId))
+    ) {
+      setSelectedPoloId(activeStudent.poloId);
+      return;
+    }
+    setSelectedPoloId(availablePolos[0]?.id ?? activeStudent?.poloId ?? '');
+  }, [open, defaultPoloId, activeStudent?.id, activeStudent?.poloId, availablePolos]);
+
+  useEffect(() => {
+    if (!open) return;
     const unsub = subscribeBillingSettings((s) => setBillingSettings(s));
     return () => unsub();
   }, [open]);
 
-  const activePoloId = activeStudent?.poloId ?? '';
+  const activePoloId = selectedPoloId || activeStudent?.poloId || defaultPoloId || '';
+  const showPoloSelector =
+    availablePolos.length > 0 &&
+    Boolean(
+      activeStudent &&
+        (!activeStudent.poloId ||
+          (resolvedTargetRole !== 'aluno' && availablePolos.length > 1)),
+    );
 
   useEffect(() => {
     if (!open || !activePoloId) {
@@ -206,6 +265,8 @@ export function ManualAttendanceModal({
         date,
         actor: userProfile,
         schedule: selectedSchedule,
+        poloIdOverride: activePoloId,
+        targetRole: resolvedTargetRole,
       });
       showToast(
         res.isRetroactive
@@ -243,6 +304,7 @@ export function ManualAttendanceModal({
       const res = await undoAttendance({
         attendance: existingAttendance,
         actor: userProfile,
+        targetRole: resolvedTargetRole,
       });
       setExistingAttendance(null);
       showToast('Presença desfeita e contagem atualizada.', 'info');
@@ -270,7 +332,10 @@ export function ManualAttendanceModal({
     ? formatAttendanceProvenance(existingAttendance)
     : null;
   const canUndoExisting = Boolean(
-    existingAttendance && canStaffUndoAttendanceRecord(userProfile, existingAttendance),
+    existingAttendance &&
+      canStaffUndoAttendanceRecord(userProfile, existingAttendance, {
+        targetRole: resolvedTargetRole,
+      }),
   );
 
   return (
@@ -333,9 +398,14 @@ export function ManualAttendanceModal({
                             size="sm"
                           />
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-bold text-slate-900">
-                              {s.fullName}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate text-sm font-bold text-slate-900">
+                                {s.fullName}
+                              </p>
+                              {s.memberRole && s.memberRole !== 'aluno' ? (
+                                <RoleBadge role={s.memberRole} />
+                              ) : null}
+                            </div>
                             <p className="text-[11px] text-slate-500">
                               {s.totalClasses} aulas
                             </p>
@@ -379,6 +449,9 @@ export function ManualAttendanceModal({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {resolvedTargetRole !== 'aluno' ? (
+                  <RoleBadge role={resolvedTargetRole} />
+                ) : null}
                 <BeltBadge
                   belt={activeStudent.currentBelt}
                   stripes={activeStudent.stripes}
@@ -387,6 +460,33 @@ export function ManualAttendanceModal({
                 <PaymentStatusBadge status={activeStudent.paymentStatus} />
               </div>
             </div>
+
+            {showPoloSelector ? (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="manual-attendance-polo"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase"
+                >
+                  <Building2 className="h-3.5 w-3.5 text-[#C81E1E]" />
+                  Polo do Treino
+                </label>
+                <select
+                  id="manual-attendance-polo"
+                  value={activePoloId}
+                  onChange={(e) => {
+                    setSelectedPoloId(e.target.value);
+                    setScheduleId('');
+                  }}
+                  className="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
+                >
+                  {availablePolos.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
 
             {/* Aviso de mensalidade em atraso */}
             {billingWarning?.hasWarning ? (
@@ -571,6 +671,7 @@ export function ManualAttendanceModal({
                     checkingExisting ||
                     !date ||
                     date > today ||
+                    !activePoloId ||
                     activeStudent.status !== 'ativo'
                   }
                   onClick={handleConfirm}

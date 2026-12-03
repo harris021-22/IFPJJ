@@ -31,8 +31,12 @@ import {
   undoAttendance,
   undoCheckInRequestDecision,
 } from '../../services/attendance';
-import { listStudentsByPolo } from '../../services/students';
-import { isStaffOnlyRole } from '../../services/users';
+import {
+  listDeveloperStudents,
+  listStudentsByPolo,
+  getStudentByUidOrEmail,
+} from '../../services/students';
+import { isStaffOnlyRole, listMonitorsByPolo } from '../../services/users';
 import type { Attendance, CheckInRequest, DailyQrCode, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DailyQrDisplay } from '../../components/qr/DailyQrDisplay';
@@ -80,13 +84,97 @@ export function ProfessorQrCodePage() {
         if (active) setLoadingQr(false);
       });
 
-    listStudentsByPolo(selectedPoloId)
-      .then((list) => {
-        if (active) {
-          setPoloStudents(
-            list.filter((s) => s.memberRole === 'developer' || !isStaffOnlyRole(s.memberRole)),
+    Promise.all([
+      listStudentsByPolo(selectedPoloId),
+      !isMonitor ? listMonitorsByPolo(selectedPoloId).catch(() => []) : Promise.resolve([]),
+      !isMonitor ? listDeveloperStudents().catch(() => []) : Promise.resolve([]),
+      userProfile
+        ? getStudentByUidOrEmail(userProfile.uid, userProfile.email).catch(() => null)
+        : Promise.resolve(null),
+    ])
+      .then(([list, monitorsList, devStudents, selfDoc]) => {
+        if (!active) return;
+        const map = new Map<string, Student>();
+        for (const s of list) {
+          if (s.memberRole === 'developer' || !isStaffOnlyRole(s.memberRole)) {
+            map.set(s.uid || s.id, s);
+          }
+        }
+        if (userProfile) {
+          const selfKey = selfDoc?.uid || selfDoc?.id || userProfile.uid;
+          map.set(
+            selfKey,
+            selfDoc
+              ? { ...selfDoc, memberRole: selfDoc.memberRole ?? userProfile.role }
+              : {
+                  id: userProfile.uid,
+                  uid: userProfile.uid,
+                  memberRole: userProfile.role,
+                  fullName: userProfile.name,
+                  email: userProfile.email,
+                  phone: '',
+                  birthDate: '',
+                  emergencyContact: '',
+                  poloId: selectedPoloId,
+                  professorId: '',
+                  status: userProfile.active ? 'ativo' : 'inativo',
+                  approvalStatus: 'aprovado',
+                  currentBelt: userProfile.role === 'professor' ? 'preta' : 'branca',
+                  stripes: 0,
+                  currentBeltDate: today,
+                  classesSinceLastBelt: 0,
+                  totalClasses: 0,
+                  lastCheckInDate: null,
+                  paymentStatus:
+                    userProfile.role === 'admin' ||
+                    userProfile.role === 'developer' ||
+                    userProfile.billingExempt
+                      ? 'bolsista'
+                      : userProfile.paymentStatus ?? 'pendente',
+                  dueDay: userProfile.dueDay ?? 5,
+                  billingExempt: Boolean(userProfile.billingExempt),
+                  enrolledAt: today,
+                  deactivatedAt: null,
+                  photoUrl: userProfile.photoUrl ?? null,
+                },
           );
         }
+        if (!isMonitor) {
+          for (const mon of monitorsList) {
+            if (!map.has(mon.uid)) {
+              map.set(mon.uid, {
+                id: mon.uid,
+                uid: mon.uid,
+                memberRole: 'monitor',
+                fullName: mon.name,
+                email: mon.email,
+                phone: '',
+                birthDate: '',
+                emergencyContact: '',
+                poloId: selectedPoloId,
+                professorId: userProfile?.uid ?? '',
+                status: mon.active ? 'ativo' : 'inativo',
+                approvalStatus: 'aprovado',
+                currentBelt: 'branca',
+                stripes: 0,
+                currentBeltDate: today,
+                classesSinceLastBelt: 0,
+                totalClasses: 0,
+                lastCheckInDate: null,
+                paymentStatus: mon.paymentStatus ?? 'pendente',
+                dueDay: mon.dueDay ?? 5,
+                billingExempt: Boolean(mon.billingExempt),
+                enrolledAt: today,
+                deactivatedAt: null,
+                photoUrl: mon.photoUrl ?? null,
+              });
+            }
+          }
+          for (const dev of devStudents) {
+            map.set(dev.uid || dev.id, { ...dev, memberRole: 'developer' });
+          }
+        }
+        setPoloStudents(Array.from(map.values()));
       })
       .catch(() => {
         if (active) setPoloStudents([]);
@@ -496,6 +584,8 @@ export function ProfessorQrCodePage() {
         open={manualModalOpen}
         onClose={() => setManualModalOpen(false)}
         students={poloStudents}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
         poloName={selectedPolo?.name}
         onChanged={(res) => {
           setPoloStudents((prev) =>

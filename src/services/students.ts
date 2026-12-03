@@ -111,6 +111,15 @@ export async function listStudentsWithoutPolo(): Promise<Student[]> {
     .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-BR'));
 }
 
+export async function listDeveloperStudents(): Promise<Student[]> {
+  const firestore = getDb();
+  const q = query(collection(firestore, 'students'), where('memberRole', '==', 'developer'));
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((d) => mapStudent(d.id, d.data()))
+    .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-BR'));
+}
+
 export async function getStudentByUidOrEmail(
   uid: string,
   email: string | null | undefined,

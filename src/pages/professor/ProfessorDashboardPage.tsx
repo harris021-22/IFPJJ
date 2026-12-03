@@ -26,13 +26,15 @@ import { createOrUpdateDirectPayment } from '../../services/payments';
 import {
   createStudentByStaff,
   deleteStudent,
+  getStudentByUidOrEmail,
+  listDeveloperStudents,
   listStudentsByPolo,
   listStudentsWithoutPolo,
   promoteStudentBelt,
   updateStudent,
 } from '../../services/students';
-import { isStaffOnlyRole } from '../../services/users';
-import type { Attendance, Student } from '../../types/models';
+import { isStaffOnlyRole, listMonitorsByPolo } from '../../services/users';
+import type { Attendance, Student, UserProfile, UserRole } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
@@ -49,7 +51,14 @@ import { PaymentStatusBadge, RoleBadge, StudentStatusBadge } from '../../compone
 import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
-type QuickFilter = 'todos' | 'ativos' | 'inativos' | 'pagos' | 'nao_pagos' | 'sem_polo';
+type QuickFilter =
+  | 'todos'
+  | 'ativos'
+  | 'inativos'
+  | 'pagos'
+  | 'nao_pagos'
+  | 'equipe'
+  | 'sem_polo';
 
 export function ProfessorDashboardPage() {
   const { userProfile } = useAuth();
@@ -62,6 +71,7 @@ export function ProfessorDashboardPage() {
 
   const [students, setStudents] = useState<Student[]>([]);
   const [unassignedStudents, setUnassignedStudents] = useState<Student[]>([]);
+  const [teamMembers, setTeamMembers] = useState<Student[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [pendingCheckInsCount, setPendingCheckInsCount] = useState(0);
   const [todayAttendances, setTodayAttendances] = useState<Attendance[]>([]);
@@ -79,18 +89,65 @@ export function ProfessorDashboardPage() {
   const [payStudent, setPayStudent] = useState<Student | null>(null);
   const [manualAttendanceStudent, setManualAttendanceStudent] = useState<Student | null>(null);
 
+  const buildTeamFallback = (
+    member: Pick<UserProfile, 'uid' | 'name' | 'email' | 'role' | 'poloIds' | 'active' | 'photoUrl' | 'paymentStatus' | 'dueDay' | 'billingMode' | 'billingExempt' | 'accessValidUntil' | 'manualAccessOverrideUntil'>,
+    poloId: string,
+  ): Student => {
+    const isExempt = member.role === 'admin' || member.role === 'developer';
+    return {
+      id: member.uid,
+      uid: member.uid,
+      memberRole: member.role,
+      fullName: member.name,
+      email: member.email,
+      phone: '',
+      birthDate: '',
+      emergencyContact: '',
+      poloId: member.poloIds[0] ?? poloId,
+      professorId: '',
+      status: member.active ? 'ativo' : 'inativo',
+      approvalStatus: 'aprovado',
+      currentBelt: member.role === 'professor' ? 'preta' : 'branca',
+      stripes: 0,
+      currentBeltDate: today,
+      classesSinceLastBelt: 0,
+      totalClasses: 0,
+      lastCheckInDate: null,
+      paymentStatus:
+        isExempt || member.billingExempt
+          ? 'bolsista'
+          : member.paymentStatus ?? 'pendente',
+      dueDay: member.dueDay ?? 5,
+      billingMode: member.billingMode ?? (isExempt ? 'bolsista' : 'mp_mensal_pix'),
+      billingExempt: member.billingExempt ?? isExempt,
+      accessValidUntil: member.accessValidUntil ?? null,
+      manualAccessOverrideUntil: member.manualAccessOverrideUntil ?? null,
+      enrolledAt: today,
+      deactivatedAt: null,
+      photoUrl: member.photoUrl ?? null,
+    };
+  };
+
   const loadStudents = async (poloId: string) => {
     if (!poloId) {
       setStudents([]);
       setUnassignedStudents([]);
+      setTeamMembers([]);
       return;
     }
     setLoadingStudents(true);
     try {
-      const [poloList, noPoloList] = await Promise.all([
-        listStudentsByPolo(poloId),
-        canManage ? listStudentsWithoutPolo().catch(() => []) : Promise.resolve([]),
-      ]);
+      const [poloList, noPoloList, monitorsList, devStudents, selfDoc] =
+        await Promise.all([
+          listStudentsByPolo(poloId),
+          canManage ? listStudentsWithoutPolo().catch(() => []) : Promise.resolve([]),
+          canManage ? listMonitorsByPolo(poloId).catch(() => []) : Promise.resolve([]),
+          canManage ? listDeveloperStudents().catch(() => []) : Promise.resolve([]),
+          userProfile
+            ? getStudentByUidOrEmail(userProfile.uid, userProfile.email).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
       const profIdSet = new Set(selectedPolo?.professorIds ?? []);
       const isPoloMember = (s: Student) =>
         (s.memberRole === 'developer' || !isStaffOnlyRole(s.memberRole)) &&
@@ -100,8 +157,50 @@ export function ProfessorDashboardPage() {
         !isStaffOnlyRole(s.memberRole) &&
         !profIdSet.has(s.id) &&
         !(s.uid && profIdSet.has(s.uid));
+
       setStudents(poloList.filter(isPoloMember));
       setUnassignedStudents(noPoloList.filter(isUnassignedStudent));
+
+      const poloDocByUid = new Map<string, Student>();
+      for (const s of poloList) {
+        if (s.uid) poloDocByUid.set(s.uid, s);
+        poloDocByUid.set(s.id, s);
+      }
+
+      const teamMap = new Map<string, Student>();
+      const pushTeamMember = (member: Student, roleOverride?: UserRole) => {
+        const key = member.uid || member.id;
+        if (!key) return;
+        teamMap.set(key, {
+          ...member,
+          memberRole: roleOverride ?? member.memberRole ?? 'aluno',
+        });
+      };
+
+      if (userProfile) {
+        pushTeamMember(
+          selfDoc ?? poloDocByUid.get(userProfile.uid) ?? buildTeamFallback(userProfile, poloId),
+          userProfile.role,
+        );
+      }
+
+      if (canManage) {
+        for (const mon of monitorsList) {
+          pushTeamMember(
+            poloDocByUid.get(mon.uid) ?? buildTeamFallback(mon, poloId),
+            'monitor',
+          );
+        }
+        for (const dev of devStudents) {
+          pushTeamMember(dev, 'developer');
+        }
+      }
+
+      setTeamMembers(
+        Array.from(teamMap.values()).sort((a, b) =>
+          a.fullName.localeCompare(b.fullName, 'pt-BR'),
+        ),
+      );
     } catch {
       showToast('Erro ao carregar alunos do polo.', 'error');
     } finally {
@@ -153,6 +252,9 @@ export function ProfessorDashboardPage() {
     setStudents((prev) =>
       prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
     );
+    setTeamMembers((prev) =>
+      prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+    );
     setDetailStudent((prev) =>
       prev && prev.id === updated.id ? { ...prev, ...updated } : prev,
     );
@@ -170,19 +272,22 @@ export function ProfessorDashboardPage() {
       inativos: inactive.length,
       pagos: paid.length,
       nao_pagos: unpaid.length,
+      equipe: teamMembers.length,
       sem_polo: unassignedStudents.length,
       pendingApprovals: pendingApprovals.length,
     };
-  }, [students, unassignedStudents]);
+  }, [students, unassignedStudents, teamMembers]);
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const source =
-      quickFilter === 'sem_polo'
-        ? unassignedStudents
-        : quickFilter === 'todos'
-          ? [...unassignedStudents, ...students]
-          : students;
+      quickFilter === 'equipe'
+        ? teamMembers
+        : quickFilter === 'sem_polo'
+          ? unassignedStudents
+          : quickFilter === 'todos'
+            ? [...unassignedStudents, ...students]
+            : students;
 
     return source.filter((s) => {
       if (quickFilter === 'ativos' && s.status !== 'ativo') return false;
@@ -207,7 +312,7 @@ export function ProfessorDashboardPage() {
       }
       return true;
     });
-  }, [students, unassignedStudents, quickFilter, beltFilter, searchTerm]);
+  }, [students, unassignedStudents, teamMembers, quickFilter, beltFilter, searchTerm]);
 
   const handleFormSubmit = async (values: StudentFormValues) => {
     if (!userProfile) return;
@@ -384,13 +489,14 @@ export function ProfessorDashboardPage() {
           ) : null}
 
           {/* Contadores e Filtros Rápidos */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-7">
             {(
               [
                 { key: 'ativos', label: 'Ativos', count: counts.ativos },
                 { key: 'inativos', label: 'Inativos', count: counts.inativos },
                 { key: 'pagos', label: 'Pagaram', count: counts.pagos },
                 { key: 'nao_pagos', label: 'Não Pagaram', count: counts.nao_pagos },
+                { key: 'equipe', label: 'Equipe', count: counts.equipe },
                 ...(canManage
                   ? ([{ key: 'sem_polo', label: 'Sem Polo', count: counts.sem_polo }] as const)
                   : []),
@@ -474,12 +580,15 @@ export function ProfessorDashboardPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filtered.map((s) => {
-                      const missingPolo = !s.poloId;
+                      const missingPolo = !s.poloId && (!s.memberRole || s.memberRole === 'aluno');
                       const isPresentToday =
                         todayAttendanceMap.has(s.id) || s.lastCheckInDate === today;
                       const canLaunchAttendance =
                         s.status === 'ativo' &&
-                        canStaffManageStudentAttendance(userProfile, s);
+                        canStaffManageStudentAttendance(userProfile, s, {
+                          targetRole: s.memberRole ?? 'aluno',
+                          fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
+                        });
                       return (
                         <tr
                           key={s.id}
@@ -503,8 +612,8 @@ export function ProfessorDashboardPage() {
                                   >
                                     {s.fullName}
                                   </button>
-                                  {s.memberRole === 'developer' ? (
-                                    <RoleBadge role="developer" />
+                                  {s.memberRole && s.memberRole !== 'aluno' ? (
+                                    <RoleBadge role={s.memberRole} />
                                   ) : null}
                                 </div>
                                 <p className="text-xs text-slate-500">{s.phone || s.email}</p>
@@ -603,6 +712,8 @@ export function ProfessorDashboardPage() {
         open={Boolean(detailStudent)}
         onClose={() => setDetailStudent(null)}
         student={detailStudent}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
         memberRole={detailStudent?.memberRole ?? null}
         poloName={detailStudent?.poloId ? selectedPolo?.name ?? '' : 'Sem polo vinculado'}
         canManage={
@@ -610,7 +721,10 @@ export function ProfessorDashboardPage() {
           (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
         }
         canManageFinance={canManage && detailStudent?.memberRole !== 'developer'}
-        canManageAttendance={canStaffManageStudentAttendance(userProfile, detailStudent)}
+        canManageAttendance={canStaffManageStudentAttendance(userProfile, detailStudent, {
+          targetRole: detailStudent?.memberRole ?? 'aluno',
+          fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
+        })}
         onAttendanceChanged={applyStudentCounters}
         onEdit={
           canManage &&
@@ -653,6 +767,9 @@ export function ProfessorDashboardPage() {
         open={Boolean(manualAttendanceStudent)}
         onClose={() => setManualAttendanceStudent(null)}
         student={manualAttendanceStudent}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
+        targetRole={manualAttendanceStudent?.memberRole ?? null}
         poloName={selectedPolo?.name}
         onChanged={(res: ManualAttendanceChangedPayload) => {
           applyStudentCounters({

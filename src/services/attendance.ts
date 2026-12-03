@@ -744,6 +744,8 @@ export async function recordManualAttendance(params: {
   date: string;
   actor: UserProfile;
   schedule?: ClassSchedule | null;
+  poloIdOverride?: string;
+  targetRole?: UserRole | null;
 }): Promise<{
   attendanceId: string;
   date: string;
@@ -755,14 +757,26 @@ export async function recordManualAttendance(params: {
   };
 }> {
   const firestore = getDb();
-  const { student, date, actor, schedule } = params;
+  const { student, date, actor, schedule, poloIdOverride, targetRole } = params;
 
-  if (!canStaffManageStudentAttendance(actor, student)) {
-    throw new Error('Você não tem permissão para lançar presença para este aluno.');
+  const effectivePoloId = (poloIdOverride ?? student.poloId ?? '').trim();
+  if (!effectivePoloId) {
+    throw new Error('Selecione o polo onde o treino aconteceu.');
+  }
+
+  const resolvedRole = targetRole ?? student.memberRole ?? 'aluno';
+  if (
+    !canStaffManageStudentAttendance(
+      actor,
+      { ...student, poloId: effectivePoloId },
+      { targetRole: resolvedRole },
+    )
+  ) {
+    throw new Error('Você não tem permissão para lançar presença para este integrante.');
   }
 
   if (student.status !== 'ativo') {
-    throw new Error('Apenas alunos com matrícula ativa podem receber presença manual.');
+    throw new Error('Apenas integrantes ativos podem receber presença manual.');
   }
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -780,31 +794,14 @@ export async function recordManualAttendance(params: {
   const reqRef = doc(firestore, 'checkInRequests', attendanceId);
 
   const [studentSnap, existingAtt, existingReq] = await Promise.all([
-    getDoc(studentRef),
+    getDoc(studentRef).catch(() => null),
     getDoc(attRef),
-    getDoc(reqRef),
+    getDoc(reqRef).catch(() => null),
   ]);
 
-  if (!studentSnap.exists()) {
-    throw new Error(
-      'Este aluno ainda não possui ficha completa salva no banco. Salve ou vincule a ficha antes de lançar presença.',
-    );
-  }
-
   if (existingAtt.exists()) {
-    throw new Error('Este aluno já possui presença registrada nesta data.');
+    throw new Error('Este integrante já possui presença registrada nesta data.');
   }
-
-  const sData = studentSnap.data();
-  const updatedCounters = computeAttendanceCountersOnAdd({
-    totalClasses: Number(sData.totalClasses ?? student.totalClasses ?? 0),
-    classesSinceLastBelt: Number(
-      sData.classesSinceLastBelt ?? student.classesSinceLastBelt ?? 0,
-    ),
-    lastCheckInDate: (sData.lastCheckInDate as string | null) ?? student.lastCheckInDate ?? null,
-    currentBeltDate: String(sData.currentBeltDate ?? student.currentBeltDate ?? ''),
-    attendanceDate: date,
-  });
 
   const isRetroactive = date < today;
   const scheduleTime = schedule ? formatScheduleTimeRange(schedule) : null;
@@ -814,7 +811,7 @@ export async function recordManualAttendance(params: {
     studentId: student.id,
     studentUid: student.uid ?? null,
     studentName: student.fullName,
-    poloId: student.poloId,
+    poloId: effectivePoloId,
     professorId: schedule?.professorId || student.professorId || actor.uid,
     date,
     qrToken: '',
@@ -833,14 +830,81 @@ export async function recordManualAttendance(params: {
     createdAt: serverTimestamp(),
   });
 
-  batch.update(studentRef, {
-    classesSinceLastBelt: updatedCounters.classesSinceLastBelt,
-    totalClasses: updatedCounters.totalClasses,
-    lastCheckInDate: updatedCounters.lastCheckInDate,
-    updatedAt: serverTimestamp(),
-  });
+  let updatedCounters: {
+    totalClasses: number;
+    classesSinceLastBelt: number;
+    lastCheckInDate: string;
+  };
 
-  if (existingReq.exists()) {
+  if (studentSnap && studentSnap.exists()) {
+    const sData = studentSnap.data();
+    updatedCounters = computeAttendanceCountersOnAdd({
+      totalClasses: Number(sData.totalClasses ?? student.totalClasses ?? 0),
+      classesSinceLastBelt: Number(
+        sData.classesSinceLastBelt ?? student.classesSinceLastBelt ?? 0,
+      ),
+      lastCheckInDate:
+        (sData.lastCheckInDate as string | null) ?? student.lastCheckInDate ?? null,
+      currentBeltDate: String(sData.currentBeltDate ?? student.currentBeltDate ?? ''),
+      attendanceDate: date,
+    });
+
+    batch.update(studentRef, {
+      classesSinceLastBelt: updatedCounters.classesSinceLastBelt,
+      totalClasses: updatedCounters.totalClasses,
+      lastCheckInDate: updatedCounters.lastCheckInDate,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    updatedCounters = computeAttendanceCountersOnAdd({
+      totalClasses: Number(student.totalClasses ?? 0),
+      classesSinceLastBelt: Number(student.classesSinceLastBelt ?? 0),
+      lastCheckInDate: student.lastCheckInDate ?? null,
+      currentBeltDate: student.currentBeltDate || today,
+      attendanceDate: date,
+    });
+
+    if (
+      actor.role === 'admin' ||
+      actor.role === 'developer' ||
+      actor.role === 'professor'
+    ) {
+      batch.set(studentRef, {
+        uid: student.uid ?? student.id,
+        memberRole: resolvedRole,
+        fullName: student.fullName,
+        email: student.email.trim().toLowerCase(),
+        phone: student.phone ?? '',
+        birthDate: student.birthDate ?? '',
+        emergencyContact: student.emergencyContact ?? '',
+        poloId:
+          student.poloId ||
+          (resolvedRole === 'admin' || resolvedRole === 'developer'
+            ? ''
+            : effectivePoloId),
+        professorId: student.professorId ?? '',
+        status: 'ativo',
+        approvalStatus: 'aprovado',
+        currentBelt:
+          student.currentBelt || (resolvedRole === 'professor' ? 'preta' : 'branca'),
+        stripes: student.stripes ?? 0,
+        currentBeltDate: student.currentBeltDate || today,
+        classesSinceLastBelt: updatedCounters.classesSinceLastBelt,
+        totalClasses: updatedCounters.totalClasses,
+        lastCheckInDate: updatedCounters.lastCheckInDate,
+        paymentStatus: student.paymentStatus ?? 'pendente',
+        dueDay: student.dueDay || 5,
+        billingExempt: Boolean(student.billingExempt),
+        enrolledAt: student.enrolledAt || today,
+        deactivatedAt: null,
+        photoUrl: student.photoUrl ?? null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  if (existingReq && existingReq.exists()) {
     const reqStatus = existingReq.data().status as CheckInRequestStatus | undefined;
     if (reqStatus === 'pendente' || reqStatus === 'recusado') {
       batch.update(reqRef, {
@@ -865,6 +929,7 @@ export async function recordManualAttendance(params: {
 export async function undoAttendance(params: {
   attendance: Pick<Attendance, 'id' | 'studentId' | 'studentUid' | 'poloId' | 'date'>;
   actor: UserProfile;
+  targetRole?: UserRole | null;
 }): Promise<{
   alreadyRemoved: boolean;
   updatedCounters: {
@@ -874,9 +939,9 @@ export async function undoAttendance(params: {
   } | null;
 }> {
   const firestore = getDb();
-  const { attendance, actor } = params;
+  const { attendance, actor, targetRole } = params;
 
-  if (!canStaffUndoAttendanceRecord(actor, attendance)) {
+  if (!canStaffUndoAttendanceRecord(actor, attendance, { targetRole })) {
     throw new Error('Você não tem permissão para desfazer esta presença.');
   }
 
@@ -890,7 +955,7 @@ export async function undoAttendance(params: {
   const [attSnap, reqSnap, studentSnap, recentAttendances] = await Promise.all([
     getDoc(attRef),
     getDoc(reqRef).catch(() => null),
-    getDoc(studentRef),
+    getDoc(studentRef).catch(() => null),
     listStudentAttendances(attendance.studentId, 20, {
       poloId: isGlobalStaff ? undefined : attendance.poloId,
     }).catch(() => []),
@@ -913,7 +978,7 @@ export async function undoAttendance(params: {
     lastCheckInDate: string | null;
   } | null = null;
 
-  if (studentSnap.exists()) {
+  if (studentSnap && studentSnap.exists()) {
     const sData = studentSnap.data();
     updatedCounters = computeAttendanceCountersOnUndo({
       totalClasses: Number(sData.totalClasses ?? 0),

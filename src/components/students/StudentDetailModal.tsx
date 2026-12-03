@@ -38,6 +38,7 @@ interface StudentDetailModalProps {
   student: Student | null;
   poloName: string;
   polos?: Polo[];
+  defaultPoloId?: string;
   memberRole?: UserRole | null;
   canManage: boolean;
   canManageFinance: boolean;
@@ -56,6 +57,8 @@ export function StudentDetailModal({
   onClose,
   student,
   poloName,
+  polos = [],
+  defaultPoloId,
   memberRole,
   canManage,
   canManageFinance,
@@ -82,7 +85,7 @@ export function StudentDetailModal({
 
   const scopedPoloId =
     student && (userProfile?.role === 'professor' || userProfile?.role === 'monitor')
-      ? student.poloId
+      ? defaultPoloId || student.poloId || undefined
       : undefined;
 
   const reloadAttendances = useCallback(async () => {
@@ -330,7 +333,9 @@ export function StudentDetailModal({
                   <Calendar className="h-4 w-4 text-slate-700" />
                   <h3 className="text-sm font-bold text-slate-900">Últimas Presenças</h3>
                 </div>
-                {canManageAttendance && student.status === 'ativo' && student.poloId ? (
+                {canManageAttendance &&
+                student.status === 'ativo' &&
+                Boolean(student.poloId || defaultPoloId || polos.length > 0) ? (
                   <button
                     type="button"
                     onClick={() => setManualAttendanceOpen(true)}
@@ -350,7 +355,9 @@ export function StudentDetailModal({
                     const provenance = formatAttendanceProvenance(att);
                     const canUndo =
                       canManageAttendance &&
-                      canStaffUndoAttendanceRecord(userProfile, att);
+                      canStaffUndoAttendanceRecord(userProfile, att, {
+                        targetRole: resolvedRole,
+                      });
                     return (
                       <li
                         key={att.id}
@@ -401,6 +408,7 @@ export function StudentDetailModal({
                                 const res = await undoAttendance({
                                   attendance: att,
                                   actor: userProfile,
+                                  targetRole: resolvedRole,
                                 });
                                 await reloadAttendances();
                                 if (res.updatedCounters) {
@@ -509,6 +517,9 @@ export function StudentDetailModal({
           classesSinceLastBelt: displayClassesSinceBelt,
           lastCheckInDate: displayLastCheckInDate,
         }}
+        polos={polos}
+        defaultPoloId={defaultPoloId}
+        targetRole={resolvedRole}
         poloName={poloName}
         onChanged={(res: ManualAttendanceChangedPayload) => {
           setDisplayTotalClasses(res.totalClasses);

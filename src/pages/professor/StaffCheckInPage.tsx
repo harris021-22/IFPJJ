@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   History,
+  Plus,
   QrCode,
   RotateCcw,
   ShieldCheck,
@@ -12,6 +13,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
+import {
+  canStaffUndoAttendanceRecord,
+  formatAttendanceProvenance,
+  getAttendanceMethodBadge,
+} from '../../lib/attendance';
 import { evaluateMemberCheckInAccess } from '../../lib/billing';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import {
@@ -26,6 +32,7 @@ import {
   listStudentAttendances,
   performStaffQrCheckIn,
   performStaffSelfCheckIn,
+  undoAttendance,
 } from '../../services/attendance';
 import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { subscribeClassSchedulesByPolo } from '../../services/schedules';
@@ -34,6 +41,7 @@ import type { Attendance, BillingSettings, ClassSchedule, Student } from '../../
 import { AppShell } from '../../components/layout/AppShell';
 import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { QrScanner } from '../../components/qr/QrScanner';
+import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { useToast } from '../../components/ui/Toast';
@@ -63,6 +71,8 @@ export function StaffCheckInPage() {
   const [recentAttendances, setRecentAttendances] = useState<Attendance[]>([]);
   const [loadingPersonal, setLoadingPersonal] = useState(true);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [undoingAttendanceId, setUndoingAttendanceId] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
 
   const today = getTodayDateString(now);
@@ -193,6 +203,75 @@ export function StaffCheckInPage() {
 
   const todayAttendance = recentAttendances.find((a) => a.date === today) ?? null;
 
+  const selfStudentProfile: Student = useMemo(() => {
+    if (linkedStudent) {
+      return {
+        ...linkedStudent,
+        memberRole: linkedStudent.memberRole ?? userProfile.role,
+      };
+    }
+    const isExempt = userProfile.role === 'admin' || userProfile.role === 'developer';
+    return {
+      id: userProfile.uid,
+      uid: userProfile.uid,
+      memberRole: userProfile.role,
+      fullName: userProfile.name,
+      email: userProfile.email,
+      phone: '',
+      birthDate: '',
+      emergencyContact: '',
+      poloId: selectedPoloId || userProfile.poloIds[0] || '',
+      professorId: '',
+      status: userProfile.active ? 'ativo' : 'inativo',
+      approvalStatus: 'aprovado',
+      currentBelt: userProfile.role === 'professor' ? 'preta' : 'branca',
+      stripes: 0,
+      currentBeltDate: today,
+      classesSinceLastBelt: recentAttendances.length,
+      totalClasses: recentAttendances.length,
+      lastCheckInDate: recentAttendances[0]?.date ?? null,
+      paymentStatus:
+        isExempt || userProfile.billingExempt
+          ? 'bolsista'
+          : userProfile.paymentStatus ?? 'pendente',
+      dueDay: userProfile.dueDay ?? 5,
+      billingMode: userProfile.billingMode ?? (isExempt ? 'bolsista' : 'mp_mensal_pix'),
+      billingExempt: userProfile.billingExempt ?? isExempt,
+      accessValidUntil: userProfile.accessValidUntil ?? null,
+      manualAccessOverrideUntil: userProfile.manualAccessOverrideUntil ?? null,
+      enrolledAt: today,
+      deactivatedAt: null,
+      photoUrl: userProfile.photoUrl ?? null,
+    };
+  }, [linkedStudent, userProfile, selectedPoloId, today, recentAttendances]);
+
+  const handleUndoSelfAttendance = async (att: Attendance) => {
+    if (
+      !window.confirm(
+        `Desfazer seu treino registrado em ${formatDateBR(att.date)}? A aula será descontada da sua contagem.`,
+      )
+    ) {
+      return;
+    }
+    setUndoingAttendanceId(att.id);
+    try {
+      await undoAttendance({
+        attendance: att,
+        actor: userProfile,
+        targetRole: userProfile.role,
+      });
+      setScanState({ status: 'scanning' });
+      showToast(`Presença de ${formatDateBR(att.date)} desfeita.`, 'info');
+      await loadPersonalStatus();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Não foi possível desfazer a presença.';
+      showToast(message, 'error');
+    } finally {
+      setUndoingAttendanceId(null);
+    }
+  };
+
   return (
     <AppShell
       title="Meu Check-in de Treino"
@@ -204,6 +283,18 @@ export function StaffCheckInPage() {
       polos={polos}
       selectedPoloId={selectedPoloId}
       onSelectPolo={setSelectedPoloId}
+      actions={
+        polos.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => setManualModalOpen(true)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            + Presença Manual / Retroativa
+          </button>
+        ) : undefined
+      }
     >
       <div className="mx-auto max-w-2xl space-y-5">
         {/* Selo de aprovação automática */}
@@ -249,6 +340,32 @@ export function StaffCheckInPage() {
                   } no dia ${formatDateBR(today)}.`
                 : `Seu check-in de hoje (${formatDateBR(today)}) foi aprovado automaticamente.`}
             </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {todayAttendance &&
+              canStaffUndoAttendanceRecord(userProfile, todayAttendance, {
+                targetRole: userProfile.role,
+              }) ? (
+                <button
+                  type="button"
+                  disabled={undoingAttendanceId === todayAttendance.id}
+                  onClick={() => handleUndoSelfAttendance(todayAttendance)}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  {undoingAttendanceId === todayAttendance.id
+                    ? 'Desfazendo...'
+                    : 'Desfazer presença de hoje'}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setManualModalOpen(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+              >
+                <Plus className="h-4 w-4" />
+                Lançar outra data
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -464,29 +581,75 @@ export function StaffCheckInPage() {
             </p>
           ) : (
             <ul className="space-y-2">
-              {recentAttendances.slice(0, 12).map((att) => (
-                <li
-                  key={att.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-bold text-slate-900">
-                      {att.scheduleTitle || 'Treino Registrado'}
-                    </p>
-                    <p className="text-slate-500">
-                      {poloNameMap.get(att.poloId) ?? 'Polo'}
-                      {att.scheduleTime ? ` • ${att.scheduleTime}` : ''}
-                    </p>
-                  </div>
-                  <span className="tabular-nums shrink-0 rounded-lg bg-emerald-50 px-2.5 py-1 font-bold text-emerald-700">
-                    {formatDateBR(att.date)}
-                  </span>
-                </li>
-              ))}
+              {recentAttendances.slice(0, 12).map((att) => {
+                const badge = getAttendanceMethodBadge(att);
+                const provenance = formatAttendanceProvenance(att);
+                const canUndo = canStaffUndoAttendanceRecord(userProfile, att, {
+                  targetRole: userProfile.role,
+                });
+                return (
+                  <li
+                    key={att.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate font-bold text-slate-900">
+                          {att.scheduleTitle || 'Treino Registrado'}
+                        </p>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                        {badge.isRetroactive ? (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                            Retroativa
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-0.5 text-slate-500">
+                        {poloNameMap.get(att.poloId) ?? 'Polo'}
+                        {att.scheduleTime ? ` • ${att.scheduleTime}` : ''}
+                        {` • ${provenance.compactSummary}`}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="tabular-nums rounded-lg bg-emerald-50 px-2.5 py-1 font-bold text-emerald-700">
+                        {formatDateBR(att.date)}
+                      </span>
+                      {canUndo ? (
+                        <button
+                          type="button"
+                          disabled={undoingAttendanceId === att.id}
+                          onClick={() => handleUndoSelfAttendance(att)}
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {undoingAttendanceId === att.id ? '...' : 'Desfazer'}
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
       </div>
+
+      <ManualAttendanceModal
+        open={manualModalOpen}
+        onClose={() => setManualModalOpen(false)}
+        student={selfStudentProfile}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
+        targetRole={userProfile.role}
+        poloName={selectedPolo?.name}
+        onChanged={() => {
+          void loadPersonalStatus();
+        }}
+      />
     </AppShell>
   );
 }

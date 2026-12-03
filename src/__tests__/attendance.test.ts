@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ROLE_LABELS } from '../config/brand';
 import {
   canStaffManageStudentAttendance,
   canStaffUndoAttendanceRecord,
@@ -67,31 +68,69 @@ function makeStudent(overrides: Partial<Student> = {}): Student {
 }
 
 describe('Presença Manual, Retroativa, Desfazer e Transparência — IFPJJ', () => {
-  it('valida permissões de presença por cargo e polo (professor, monitor, admin e developer)', () => {
-    const studentPolo1 = makeStudent({ id: 'stu-1', uid: 'stu-uid-1', poloId: 'polo-1' });
-    const studentSemPolo = makeStudent({ id: 'stu-2', poloId: '' });
+  it('valida rótulo de professor e permissões de presença da equipe (própria, superiores e desenvolvedor)', () => {
+    expect(ROLE_LABELS.professor).toBe('Professor');
+
+    const studentPolo1 = makeStudent({ id: 'stu-1', uid: 'stu-uid-1', poloId: 'polo-1', memberRole: 'aluno' });
+    const studentSemPolo = makeStudent({ id: 'stu-2', poloId: '', memberRole: 'aluno' });
 
     const admin = makeUser({ uid: 'adm-1', role: 'admin', poloIds: [] });
+    const adminCard = makeStudent({ id: 'adm-1', uid: 'adm-1', poloId: '', memberRole: 'admin' });
     const developer = makeUser({ uid: 'dev-1', role: 'developer', poloIds: [] });
+    const devCard = makeStudent({ id: 'dev-1', uid: 'dev-1', poloId: '', memberRole: 'developer' });
     const profPolo1 = makeUser({ uid: 'prof-1', role: 'professor', poloIds: ['polo-1'] });
+    const profPolo1Card = makeStudent({ id: 'prof-1', uid: 'prof-1', poloId: 'polo-1', memberRole: 'professor' });
     const profPolo2 = makeUser({ uid: 'prof-2', role: 'professor', poloIds: ['polo-2'] });
+    const profPolo2Card = makeStudent({ id: 'prof-2', uid: 'prof-2', poloId: 'polo-2', memberRole: 'professor' });
     const monitorPolo1 = makeUser({ uid: 'mon-1', role: 'monitor', poloIds: ['polo-1'] });
-    const monitorOwnCard = makeStudent({ id: 'mon-1', uid: 'mon-1', poloId: 'polo-1' });
+    const monitorOwnCard = makeStudent({ id: 'mon-1', uid: 'mon-1', poloId: 'polo-1', memberRole: 'monitor' });
+    const otherMonitorCard = makeStudent({ id: 'mon-2', uid: 'mon-2', poloId: 'polo-1', memberRole: 'monitor' });
 
-    expect(canStaffManageStudentAttendance(admin, studentPolo1)).toBe(true);
+    // Desenvolvedor marca/desfaz para todos
+    expect(canStaffManageStudentAttendance(developer, devCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(developer, adminCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(developer, profPolo1Card)).toBe(true);
+    expect(canStaffManageStudentAttendance(developer, monitorOwnCard)).toBe(true);
     expect(canStaffManageStudentAttendance(developer, studentPolo1)).toBe(true);
-    expect(canStaffManageStudentAttendance(profPolo1, studentPolo1)).toBe(true);
-    expect(canStaffManageStudentAttendance(profPolo2, studentPolo1)).toBe(false);
-    expect(canStaffManageStudentAttendance(monitorPolo1, studentPolo1)).toBe(true);
-    expect(canStaffManageStudentAttendance(monitorPolo1, monitorOwnCard)).toBe(false);
-    expect(canStaffManageStudentAttendance(admin, studentSemPolo)).toBe(false);
+    expect(canStaffManageStudentAttendance(developer, studentSemPolo)).toBe(false);
 
+    // Administrador marca/desfaz para si, Desenvolvedor, Professores, Monitores e Alunos
+    expect(canStaffManageStudentAttendance(admin, adminCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(admin, devCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(admin, profPolo1Card)).toBe(true);
+    expect(canStaffManageStudentAttendance(admin, monitorOwnCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(admin, studentPolo1)).toBe(true);
+
+    // Professor marca/desfaz para si mesmo, Desenvolvedor (mesmo sem polo na ficha), Monitores do polo e Alunos do polo
+    expect(canStaffManageStudentAttendance(profPolo1, profPolo1Card)).toBe(true);
+    expect(canStaffManageStudentAttendance(profPolo1, devCard, { targetRole: 'developer' })).toBe(true);
+    expect(canStaffManageStudentAttendance(profPolo1, monitorOwnCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(profPolo1, studentPolo1)).toBe(true);
+    expect(canStaffManageStudentAttendance(profPolo1, profPolo2Card)).toBe(false);
+    expect(canStaffManageStudentAttendance(profPolo1, adminCard)).toBe(false);
+    expect(canStaffManageStudentAttendance(profPolo2, studentPolo1)).toBe(false);
+
+    // Monitor marca/desfaz para si mesmo e alunos do seu polo; não para outros monitores, professores ou dev
+    expect(canStaffManageStudentAttendance(monitorPolo1, monitorOwnCard)).toBe(true);
+    expect(canStaffManageStudentAttendance(monitorPolo1, studentPolo1)).toBe(true);
+    expect(canStaffManageStudentAttendance(monitorPolo1, otherMonitorCard)).toBe(false);
+    expect(canStaffManageStudentAttendance(monitorPolo1, profPolo1Card)).toBe(false);
+    expect(canStaffManageStudentAttendance(monitorPolo1, devCard)).toBe(false);
+
+    // Desfazer presença
     expect(
       canStaffUndoAttendanceRecord(monitorPolo1, {
         studentId: 'mon-1',
         studentUid: 'mon-1',
         poloId: 'polo-1',
       }),
+    ).toBe(true);
+    expect(
+      canStaffUndoAttendanceRecord(
+        monitorPolo1,
+        { studentId: 'mon-2', studentUid: 'mon-2', poloId: 'polo-1' },
+        { targetRole: 'monitor' },
+      ),
     ).toBe(false);
     expect(
       canStaffUndoAttendanceRecord(monitorPolo1, {
@@ -99,6 +138,20 @@ describe('Presença Manual, Retroativa, Desfazer e Transparência — IFPJJ', ()
         studentUid: 'stu-uid-1',
         poloId: 'polo-1',
       }),
+    ).toBe(true);
+    expect(
+      canStaffUndoAttendanceRecord(
+        profPolo1,
+        { studentId: 'dev-1', studentUid: 'dev-1', poloId: 'polo-1' },
+        { targetRole: 'developer' },
+      ),
+    ).toBe(true);
+    expect(
+      canStaffUndoAttendanceRecord(
+        admin,
+        { studentId: 'dev-1', studentUid: 'dev-1', poloId: 'polo-1' },
+        { targetRole: 'developer' },
+      ),
     ).toBe(true);
   });
 

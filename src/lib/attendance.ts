@@ -32,36 +32,96 @@ export interface ManualAttendanceBillingWarning {
   message: string;
 }
 
+export interface StaffAttendanceScopeOptions {
+  targetRole?: UserRole | null;
+  fallbackPoloIds?: string[];
+}
+
 export function canStaffManageStudentAttendance(
   actor: UserProfile | null | undefined,
-  student: Pick<Student, 'id' | 'uid' | 'poloId' | 'status'> | null | undefined,
+  student: Pick<Student, 'id' | 'uid' | 'poloId' | 'status' | 'memberRole'> | null | undefined,
+  options?: StaffAttendanceScopeOptions,
 ): boolean {
-  if (!actor || !student || !student.poloId) return false;
-  if (actor.role === 'admin' || actor.role === 'developer') return true;
+  if (!actor || !student || actor.role === 'aluno') return false;
+
+  const isSelf = student.id === actor.uid || student.uid === actor.uid;
+  const targetRole: UserRole = options?.targetRole ?? student.memberRole ?? 'aluno';
+  const hasAnyPolo = Boolean(
+    student.poloId ||
+      (options?.fallbackPoloIds && options.fallbackPoloIds.length > 0),
+  );
+
+  if (actor.role === 'developer') {
+    if (targetRole === 'aluno' && !isSelf) return Boolean(student.poloId);
+    return true;
+  }
+
+  if (actor.role === 'admin') {
+    if (targetRole === 'admin') return isSelf;
+    if (targetRole === 'aluno' && !isSelf) return Boolean(student.poloId);
+    return true;
+  }
+
   if (actor.role === 'professor') {
-    return actor.poloIds.includes(student.poloId);
+    if (isSelf) {
+      return actor.poloIds.length > 0 || Boolean(student.poloId);
+    }
+    if (targetRole === 'developer') {
+      return actor.poloIds.length > 0;
+    }
+    if (targetRole === 'monitor' || targetRole === 'aluno') {
+      const poloMatch = Boolean(student.poloId && actor.poloIds.includes(student.poloId));
+      const fallbackMatch = Boolean(
+        options?.fallbackPoloIds?.some((id) => actor.poloIds.includes(id)),
+      );
+      return poloMatch || fallbackMatch;
+    }
+    return false;
   }
+
   if (actor.role === 'monitor') {
-    const isSelf = student.id === actor.uid || student.uid === actor.uid;
-    return !isSelf && actor.poloIds.includes(student.poloId);
+    if (isSelf) {
+      return actor.poloIds.length > 0 || hasAnyPolo;
+    }
+    if (targetRole === 'aluno') {
+      return Boolean(student.poloId && actor.poloIds.includes(student.poloId));
+    }
+    return false;
   }
+
   return false;
 }
 
 export function canStaffUndoAttendanceRecord(
   actor: UserProfile | null | undefined,
   attendance: Pick<Attendance, 'studentId' | 'studentUid' | 'poloId'> | null | undefined,
+  options?: { targetRole?: UserRole | null },
 ): boolean {
-  if (!actor || !attendance || !attendance.poloId) return false;
-  if (actor.role === 'admin' || actor.role === 'developer') return true;
+  if (!actor || !attendance || !attendance.poloId || actor.role === 'aluno') return false;
+
+  const isSelf =
+    attendance.studentId === actor.uid || attendance.studentUid === actor.uid;
+
+  if (actor.role === 'developer' || actor.role === 'admin') {
+    return true;
+  }
+
   if (actor.role === 'professor') {
-    return actor.poloIds.includes(attendance.poloId);
+    if (isSelf) return true;
+    const roleAllowed =
+      !options?.targetRole ||
+      options.targetRole === 'aluno' ||
+      options.targetRole === 'monitor' ||
+      options.targetRole === 'developer';
+    return roleAllowed && actor.poloIds.includes(attendance.poloId);
   }
+
   if (actor.role === 'monitor') {
-    const isSelf =
-      attendance.studentId === actor.uid || attendance.studentUid === actor.uid;
-    return !isSelf && actor.poloIds.includes(attendance.poloId);
+    if (isSelf) return true;
+    const roleAllowed = !options?.targetRole || options.targetRole === 'aluno';
+    return roleAllowed && actor.poloIds.includes(attendance.poloId);
   }
+
   return false;
 }
 

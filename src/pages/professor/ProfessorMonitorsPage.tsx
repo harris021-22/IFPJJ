@@ -2,9 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowDownCircle, ArrowUpCircle, Plus, Search, ShieldCheck } from 'lucide-react';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  FileText,
+  Plus,
+  Search,
+  ShieldCheck,
+  UserCheck,
+} from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
+import { canStaffManageStudentAttendance } from '../../lib/attendance';
+import { getTodayDateString } from '../../lib/dates';
 import { listStudentsByPolo } from '../../services/students';
 import {
   createMonitorAccountForPolo,
@@ -16,6 +26,8 @@ import {
 } from '../../services/users';
 import type { Student, UserProfile } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
+import { StudentDetailModal } from '../../components/students/StudentDetailModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
@@ -44,6 +56,14 @@ export function ProfessorMonitorsPage() {
   const [promoteModalOpen, setPromoteModalOpen] = useState(false);
   const [studentSearch, setStudentSearch] = useState('');
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [detailMonitor, setDetailMonitor] = useState<{
+    user: UserProfile;
+    student: Student;
+  } | null>(null);
+  const [attendanceMonitor, setAttendanceMonitor] = useState<{
+    user: UserProfile;
+    student: Student;
+  } | null>(null);
 
   const {
     register,
@@ -78,6 +98,53 @@ export function ProfessorMonitorsPage() {
   }, [selectedPoloId]);
 
   const monitorUidSet = useMemo(() => new Set(monitors.map((m) => m.uid)), [monitors]);
+  const studentByUid = useMemo(() => {
+    const map = new Map<string, Student>();
+    for (const s of students) {
+      if (s.uid) map.set(s.uid, s);
+      map.set(s.id, s);
+    }
+    return map;
+  }, [students]);
+
+  const buildMonitorStudent = (monitor: UserProfile): Student => {
+    const existing = studentByUid.get(monitor.uid);
+    if (existing) {
+      return {
+        ...existing,
+        memberRole: 'monitor',
+        photoUrl: existing.photoUrl ?? monitor.photoUrl ?? null,
+      };
+    }
+    const today = getTodayDateString();
+    return {
+      id: monitor.uid,
+      uid: monitor.uid,
+      memberRole: 'monitor',
+      fullName: monitor.name,
+      email: monitor.email,
+      phone: '',
+      birthDate: '',
+      emergencyContact: '',
+      poloId: selectedPoloId || monitor.poloIds[0] || '',
+      professorId: userProfile?.uid ?? '',
+      status: monitor.active ? 'ativo' : 'inativo',
+      approvalStatus: 'aprovado',
+      currentBelt: 'branca',
+      stripes: 0,
+      currentBeltDate: today,
+      classesSinceLastBelt: 0,
+      totalClasses: 0,
+      lastCheckInDate: null,
+      paymentStatus: monitor.paymentStatus ?? 'pendente',
+      dueDay: monitor.dueDay ?? 5,
+      billingMode: monitor.billingMode ?? 'mp_mensal_pix',
+      billingExempt: Boolean(monitor.billingExempt),
+      enrolledAt: today,
+      deactivatedAt: null,
+      photoUrl: monitor.photoUrl ?? null,
+    };
+  };
 
   const eligibleStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -227,52 +294,98 @@ export function ProfessorMonitorsPage() {
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 uppercase">
                 <tr>
                   <th className="px-5 py-3">Monitor</th>
+                  <th className="px-4 py-3">Graduação</th>
                   <th className="px-4 py-3">Permissões</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {monitors.map((m) => (
-                  <tr key={m.uid}>
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-3">
-                        <StudentAvatar name={m.name} photoUrl={m.photoUrl} size="md" />
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900">{m.name}</p>
-                          <p className="text-xs text-slate-500">{m.email}</p>
+                {monitors.map((m) => {
+                  const linked = studentByUid.get(m.uid);
+                  const monitorStudent = buildMonitorStudent(m);
+                  const canMarkAttendance =
+                    m.active &&
+                    canStaffManageStudentAttendance(userProfile, monitorStudent, {
+                      targetRole: 'monitor',
+                      fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
+                    });
+                  return (
+                    <tr key={m.uid}>
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center gap-3">
+                          <StudentAvatar
+                            name={m.name}
+                            photoUrl={linked?.photoUrl ?? m.photoUrl}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900">{m.name}</p>
+                            <p className="text-xs text-slate-500">{m.email}</p>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3.5 text-xs text-slate-600">
-                      Gerar QR Code diário e visualizar alunos do polo
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <button
-                        type="button"
-                        onClick={() => handleToggle(m)}
-                        className={`rounded-md border px-3 py-1.5 text-xs font-semibold ${
-                          m.active
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border-slate-300 bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {m.active ? 'Ativo' : 'Desativado'}
-                      </button>
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <button
-                        type="button"
-                        disabled={busyUid === m.uid}
-                        onClick={() => handleDemoteMonitor(m)}
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
-                      >
-                        <ArrowDownCircle className="h-3.5 w-3.5" />
-                        Rebaixar p/ Aluno
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        {linked ? (
+                          <BeltBadge belt={linked.currentBelt} stripes={linked.stripes} compact />
+                        ) : (
+                          <span className="text-xs text-slate-400">Sem ficha</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-slate-600">
+                        QR Code, aprovar check-ins e presença de alunos do polo
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggle(m)}
+                          className={`rounded-md border px-3 py-1.5 text-xs font-semibold ${
+                            m.active
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'border-slate-300 bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {m.active ? 'Ativo' : 'Desativado'}
+                        </button>
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {canMarkAttendance ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAttendanceMonitor({ user: m, student: monitorStudent })
+                              }
+                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                            >
+                              <UserCheck className="h-3.5 w-3.5" />
+                              + Presença
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailMonitor({ user: m, student: monitorStudent })
+                            }
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-slate-500" />
+                            Ficha
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyUid === m.uid}
+                            onClick={() => handleDemoteMonitor(m)}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
+                          >
+                            <ArrowDownCircle className="h-3.5 w-3.5" />
+                            Rebaixar p/ Aluno
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -403,6 +516,42 @@ export function ProfessorMonitorsPage() {
           </div>
         </form>
       </Modal>
+
+      <StudentDetailModal
+        open={Boolean(detailMonitor)}
+        onClose={() => setDetailMonitor(null)}
+        student={detailMonitor?.student ?? null}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
+        memberRole="monitor"
+        poloName={selectedPolo?.name ?? 'Polo'}
+        canManage={false}
+        canManageFinance={false}
+        canManageAttendance={Boolean(
+          detailMonitor &&
+            detailMonitor.user.active &&
+            canStaffManageStudentAttendance(userProfile, detailMonitor.student, {
+              targetRole: 'monitor',
+              fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
+            }),
+        )}
+        onAttendanceChanged={() => {
+          void loadData(selectedPoloId);
+        }}
+      />
+
+      <ManualAttendanceModal
+        open={Boolean(attendanceMonitor)}
+        onClose={() => setAttendanceMonitor(null)}
+        student={attendanceMonitor?.student ?? null}
+        polos={polos}
+        defaultPoloId={selectedPoloId}
+        targetRole="monitor"
+        poloName={selectedPolo?.name}
+        onChanged={() => {
+          void loadData(selectedPoloId);
+        }}
+      />
     </AppShell>
   );
 }
