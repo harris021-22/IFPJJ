@@ -26,6 +26,9 @@ const isPlaceholder = (value: string): boolean => {
   return lower.includes('seu_') || lower.includes('your_') || lower === 'changeme';
 };
 
+export const FIREBASE_VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY?.trim() ?? '';
+export const isPushVapidConfigured = !isPlaceholder(FIREBASE_VAPID_KEY);
+
 export const isFirebaseConfigured =
   !isPlaceholder(firebaseConfig.apiKey) &&
   !isPlaceholder(firebaseConfig.projectId) &&
@@ -219,6 +222,38 @@ export async function callCheckMercadoPagoStatus(): Promise<{
       hasWebhookSecret: false,
       error: mapCallableErrorMessage(err, 'Backend Cloud Functions ainda não publicado.'),
     };
+  }
+}
+
+export async function callSendTestPushNotification(): Promise<{
+  sentCount: number;
+  tokenCount: number;
+}> {
+  if (!functions) {
+    throw new Error('Firebase Functions não inicializado.');
+  }
+  try {
+    const fn = httpsCallable<
+      Record<string, never>,
+      { sentCount: number; tokenCount: number }
+    >(functions, 'sendTestPushNotification');
+    const res = await fn({});
+    return res.data;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    const msg = (err as { message?: string })?.message ?? '';
+    if (
+      code === 'functions/not-found' ||
+      code === 'functions/unavailable' ||
+      code === 'functions/unimplemented' ||
+      msg.toLowerCase().includes('cors') ||
+      msg.toLowerCase().includes('network')
+    ) {
+      throw new Error(
+        'Cloud Function de notificações ainda não publicada no Firebase (plano Blaze). Consulte o SETUP_DEPLOY.md.',
+      );
+    }
+    throw new Error(msg || 'Não foi possível enviar a notificação de teste.');
   }
 }
 

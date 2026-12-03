@@ -206,8 +206,10 @@ export function ProfessorSchedulesPage() {
             <strong className="text-slate-900">Como funciona o Check-in na Aula:</strong> os alunos
             do polo visualizam os horários cadastrados abaixo e podem enviar uma solicitação de
             check-in a partir de <strong>30 minutos antes do início</strong> até{' '}
-            <strong>30 minutos após o término</strong> da aula. Você aprova ou recusa cada presença
-            na tela{' '}
+            <strong>30 minutos após o término</strong> da aula. Os alunos cadastrados no polo com
+            notificações ativas também recebem lembrete automático <strong>30 minutos antes</strong>{' '}
+            e no <strong>início</strong> de cada aula ativa. Você aprova ou recusa cada presença na
+            tela{' '}
             <Link to="/professor/qrcode" className="font-bold text-[#C81E1E] underline">
               Presença & QR
             </Link>

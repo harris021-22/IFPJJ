@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { PushNotificationsProvider } from './contexts/PushNotificationsContext';
 import { PwaInstallProvider } from './contexts/PwaInstallContext';
 import { InstallPwaModal } from './components/layout/InstallPwaModal';
 import { getHomePathForRole, ProtectedRoute } from './components/layout/ProtectedRoute';
@@ -47,9 +48,10 @@ export function App() {
     <ToastProvider>
       <PwaInstallProvider>
         <AuthProvider>
-          <BrowserRouter>
-            <InstallPwaModal />
-            <Routes>
+          <PushNotificationsProvider>
+            <BrowserRouter>
+              <InstallPwaModal />
+              <Routes>
             <Route path="/" element={<RootRedirect />} />
             <Route path="/setup" element={<FirebaseSetupPage />} />
             <Route path="/login" element={<LoginPage />} />
@@ -113,10 +115,11 @@ export function App() {
               <Route path="/professor/financeiro" element={<ProfessorFinancePage />} />
             </Route>
 
-            <Route path="*" element={<RootRedirect />} />
-          </Routes>
-        </BrowserRouter>
-      </AuthProvider>
+              <Route path="*" element={<RootRedirect />} />
+            </Routes>
+            </BrowserRouter>
+          </PushNotificationsProvider>
+        </AuthProvider>
       </PwaInstallProvider>
     </ToastProvider>
   );

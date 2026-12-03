@@ -32,6 +32,7 @@ import type { CreateStaffUserValues, UpdateStaffUserValues } from '../schemas/po
 import type {
   BeltColor,
   BillingMode,
+  NotificationPreferences,
   PaymentStatus,
   Polo,
   UserProfile,
@@ -48,6 +49,16 @@ function getDb() {
 }
 
 export function mapUserProfile(uid: string, data: Record<string, unknown>): UserProfile {
+  const rawPrefs = data.notificationPreferences;
+  let notificationPreferences: NotificationPreferences | null = null;
+  if (rawPrefs && typeof rawPrefs === 'object') {
+    const prefsObj = rawPrefs as Record<string, unknown>;
+    notificationPreferences = {
+      payments: Boolean(prefsObj.payments ?? true),
+      schedules: Boolean(prefsObj.schedules ?? true),
+    };
+  }
+
   return {
     uid,
     name: String(data.name ?? ''),
@@ -56,6 +67,7 @@ export function mapUserProfile(uid: string, data: Record<string, unknown>): User
     poloIds: Array.isArray(data.poloIds) ? (data.poloIds as string[]) : [],
     active: Boolean(data.active ?? true),
     photoUrl: (data.photoUrl as string | null) ?? null,
+    notificationPreferences,
     planId: (data.planId as string | null) ?? null,
     planName: (data.planName as string | null) ?? null,
     subscriptionId: (data.subscriptionId as string | null) ?? null,
@@ -85,6 +97,20 @@ export async function updateUserPhoto(uid: string, photoUrl: string | null): Pro
   const firestore = getDb();
   await updateDoc(doc(firestore, 'users', uid), {
     photoUrl,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function updateUserNotificationPreferences(
+  uid: string,
+  prefs: NotificationPreferences,
+): Promise<void> {
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'users', uid), {
+    notificationPreferences: {
+      payments: prefs.payments,
+      schedules: prefs.schedules,
+    },
     updatedAt: serverTimestamp(),
   });
 }

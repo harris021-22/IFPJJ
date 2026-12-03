@@ -78,3 +78,31 @@ Selecione os eventos:
 2. Clique em **Testar Conexão Backend** para confirmar o e-mail da conta Mercado Pago e o Webhook Secret.
 3. Clique em **Inicializar Ciclos dos Membros Ativos** (para definir vencimento dia 5 e acesso inicial até dia 15 em todos os membros atuais).
 4. Marque **Gateway Mercado Pago conectado**, escolha o ambiente (**Produção** ou **Sandbox**), ative **Bloquear check-in automaticamente após o dia 15** e clique em **Salvar Regras Financeiras**.
+
+---
+
+## 4. Ativando Notificações Push (Pagamentos e Horários de Treino)
+
+O app já conta com Service Worker unificado (`src/sw.ts`) e Cloud Functions agendadas para avisar sobre **pagamentos/bloqueio** (`paymentNotificationsCron`, diariamente às 09:00 BRT) e **horários de treino dos alunos cadastrados no polo** (`classScheduleNotificationsCron`, a cada 5 minutos).
+
+### Passo 1 — Gerar a chave Web Push (VAPID) no Firebase
+1. No [Console do Firebase](https://console.firebase.google.com/), abra **Configurações do projeto** (ícone de engrenagem) > aba **Cloud Messaging**.
+2. Em **Configuração da Web**, clique em **Gerar par de chaves** na seção **Certificados Push da Web**.
+3. Copie a chave pública gerada.
+
+### Passo 2 — Configurar a variável `VITE_FIREBASE_VAPID_KEY`
+1. No `.env` local (e nas Environment Variables da Vercel, se o frontend estiver hospedado lá), preencha:
+   ```env
+   VITE_FIREBASE_VAPID_KEY=SUA_CHAVE_PUBLICA_VAPID
+   ```
+
+### Passo 3 — Publicar regras, índices, Functions e rebuild do frontend
+1. Atualize regras, índices e Cloud Functions no Firebase:
+   ```bash
+   firebase deploy --only firestore:rules,firestore:indexes,functions
+   ```
+2. Gere o novo build de produção do PWA (`npm run build`) e publique o frontend (Firebase Hosting ou Vercel).
+3. No app, cada usuário pode clicar em **Ativar** no banner superior ou gerenciar as preferências em **Meu Perfil > Notificações Push** (inclusive disparar uma notificação de teste).
+
+> **Observação para iPhone/iPad (iOS 16.4+):** o Safari só libera Web Push quando o usuário instala o PWA na Tela de Início (**Compartilhar > Adicionar à Tela de Início**) e abre o app pelo ícone instalado.
+

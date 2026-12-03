@@ -19,6 +19,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from '../lib/firebase';
+import { detachPushTokenOnLogout } from '../services/pushNotifications';
 import { getStudentByUidOrEmail, mapStudent } from '../services/students';
 import { ensureStudentUserProfile, mapUserProfile } from '../services/users';
 import type { Student, UserProfile } from '../types/models';
@@ -228,6 +229,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     if (!auth) return;
+    const currentUid = auth.currentUser?.uid;
+    if (currentUid) {
+      try {
+        await detachPushTokenOnLogout(currentUid);
+      } catch {
+        // Ignora falha ao desvincular push no logout
+      }
+    }
     await signOut(auth);
   }, []);
 

@@ -15,6 +15,15 @@ const {
   isPayingRole,
   verifyMercadoPagoSignature,
 } = require('./lib/billing');
+const {
+  INVALID_FCM_TOKEN_CODES,
+  buildScheduleNotificationContent,
+  evaluatePaymentNotificationForMember,
+  evaluateScheduleRemindersDue,
+  formatMonthPtBr,
+  getBrasiliaDateTimeParts,
+  getPaymentNotificationStage,
+} = require('./lib/notifications');
 const mp = require('./lib/mercadopago');
 
 admin.initializeApp();
@@ -62,6 +71,135 @@ async function resolveMemberContext(db, uid) {
     userData,
     studentRef: studentSnap.exists ? studentSnap.ref : null,
     studentData: studentSnap.exists ? studentSnap.data() : null,
+  };
+}
+
+/**
+ * Tenta registrar uma chave idempotente em notificationLogs/{logId} via create().
+ * Retorna false se já existir (evita disparos duplicados no mesmo dia/estágio).
+ */
+async function claimNotificationLog(db, logId, metadata = {}) {
+  try {
+    await db
+      .collection('notificationLogs')
+      .doc(logId)
+      .create({
+        ...metadata,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    return true;
+  } catch (err) {
+    if (err && (err.code === 6 || err.code === 'already-exists')) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Envia notificação Web Push (FCM) para uma lista de UIDs respeitando preferências por categoria
+ * e removendo automaticamente tokens inválidos/expirados da coleção pushTokens.
+ */
+async function sendPushToUids(db, { uids, category, title, body, url = '/', tag = 'ifpjj' }) {
+  const uniqueUids = [...new Set((uids || []).filter(Boolean))];
+  if (uniqueUids.length === 0) {
+    return { sentCount: 0, failedCount: 0, removedTokens: 0, tokenCount: 0 };
+  }
+
+  const tokenDocs = [];
+  for (let i = 0; i < uniqueUids.length; i += 30) {
+    const chunk = uniqueUids.slice(i, i + 30);
+    const snap = await db
+      .collection('pushTokens')
+      .where('uid', 'in', chunk)
+      .where('enabled', '==', true)
+      .get();
+    for (const docSnap of snap.docs) {
+      const data = docSnap.data();
+      if (!data.token) continue;
+      if (category === 'payment' && data.notifyPayments === false) continue;
+      if (category === 'schedule' && data.notifySchedules === false) continue;
+      tokenDocs.push({ ref: docSnap.ref, token: data.token });
+    }
+  }
+
+  if (tokenDocs.length === 0) {
+    return { sentCount: 0, failedCount: 0, removedTokens: 0, tokenCount: 0 };
+  }
+
+  const dedupedDocs = [];
+  const seenTokens = new Set();
+  for (const item of tokenDocs) {
+    if (!seenTokens.has(item.token)) {
+      seenTokens.add(item.token);
+      dedupedDocs.push(item);
+    }
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  const invalidRefs = [];
+  const messaging = admin.messaging();
+
+  for (let i = 0; i < dedupedDocs.length; i += 500) {
+    const batchDocs = dedupedDocs.slice(i, i + 500);
+    const tokens = batchDocs.map((d) => d.token);
+    const response = await messaging.sendEachForMulticast({
+      tokens,
+      notification: { title, body },
+      data: {
+        title: String(title),
+        body: String(body),
+        url: String(url),
+        category: String(category),
+        tag: String(tag),
+      },
+      webpush: {
+        headers: {
+          Urgency: category === 'payment' ? 'high' : 'normal',
+          TTL: '3600',
+        },
+        notification: {
+          title,
+          body,
+          icon: '/icons/icon-192x192.png',
+          badge: '/icons/icon-192x192.png',
+          tag,
+          renotify: true,
+          requireInteraction: category === 'payment',
+          data: { url, category },
+        },
+        fcmOptions: {
+          link: url,
+        },
+      },
+    });
+
+    sentCount += response.successCount;
+    failedCount += response.failureCount;
+
+    response.responses.forEach((res, idx) => {
+      if (!res.success && res.error && INVALID_FCM_TOKEN_CODES.has(res.error.code)) {
+        invalidRefs.push(batchDocs[idx].ref);
+      }
+    });
+  }
+
+  if (invalidRefs.length > 0) {
+    for (let i = 0; i < invalidRefs.length; i += 400) {
+      const batch = db.batch();
+      for (const ref of invalidRefs.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  }
+
+  return {
+    sentCount,
+    failedCount,
+    removedTokens: invalidRefs.length,
+    tokenCount: dedupedDocs.length,
   };
 }
 
@@ -205,6 +343,12 @@ exports.deleteUserPermanently = onCall(
     if (resolvedUid) {
       const payByPayer = await db.collection('payments').where('payerUid', '==', resolvedUid).get();
       payByPayer.docs.forEach((d) => pushRef(d.ref));
+
+      const pushTokensSnap = await db
+        .collection('pushTokens')
+        .where('uid', '==', resolvedUid)
+        .get();
+      pushTokensSnap.docs.forEach((d) => pushRef(d.ref));
 
       const subDoc = await db.collection('subscriptions').doc(resolvedUid).get();
       if (subDoc.exists) pushRef(subDoc.ref);
@@ -697,6 +841,7 @@ async function applyMercadoPagoPaymentUpdate(db, mpPayment) {
 
   const member = payerUid ? await resolveMemberContext(db, payerUid).catch(() => null) : null;
   const eventKey = `payment_${mpPaymentId}_${mpStatus}`;
+  let appliedStatus = null;
 
   await db.runTransaction(async (tx) => {
     const eventRef = db.collection('webhookEvents').doc(eventKey);
@@ -710,6 +855,7 @@ async function applyMercadoPagoPaymentUpdate(db, mpPayment) {
     });
 
     if (mpStatus === 'approved') {
+      appliedStatus = 'approved';
       const accessDate = computeAccessValidUntilForPaidMonth(referenceMonth, graceDay);
       const accessTs = admin.firestore.Timestamp.fromDate(accessDate);
       const todayStr = getBrasiliaDateParts().yyyyMmDd;
@@ -766,6 +912,7 @@ async function applyMercadoPagoPaymentUpdate(db, mpPayment) {
         }
       }
     } else if (mpStatus === 'refunded' || mpStatus === 'charged_back') {
+      appliedStatus = mpStatus;
       if (paymentSnap && paymentSnap.exists) {
         tx.update(paymentRef, {
           status: 'estornado',
@@ -799,6 +946,34 @@ async function applyMercadoPagoPaymentUpdate(db, mpPayment) {
       });
     }
   });
+
+  if (member && appliedStatus === 'approved') {
+    try {
+      await sendPushToUids(db, {
+        uids: [member.uid],
+        category: 'payment',
+        title: 'Pagamento confirmado!',
+        body: `Sua mensalidade de ${formatMonthPtBr(referenceMonth)} foi confirmada. Bom treino no tatame!`,
+        url: '/minha-mensalidade',
+        tag: `payment-confirmed-${referenceMonth}`,
+      });
+    } catch (err) {
+      console.warn('Falha ao enviar push de confirmação de pagamento:', err.message);
+    }
+  } else if (member && (appliedStatus === 'refunded' || appliedStatus === 'charged_back')) {
+    try {
+      await sendPushToUids(db, {
+        uids: [member.uid],
+        category: 'payment',
+        title: 'Mensalidade estornada — acesso suspenso',
+        body: `O pagamento de ${formatMonthPtBr(referenceMonth)} foi estornado. Acesse "Minha Mensalidade" para regularizar.`,
+        url: '/minha-mensalidade',
+        tag: `payment-refunded-${referenceMonth}`,
+      });
+    } catch (err) {
+      console.warn('Falha ao enviar push de estorno:', err.message);
+    }
+  }
 
   return { handled: true, mpPaymentId, mpStatus };
 }
@@ -1086,5 +1261,252 @@ exports.reconcilePendingPaymentsCron = onSchedule(
         console.warn(`Reconciliação falhou para ${docSnap.id}:`, err.message);
       }
     }
+  },
+);
+
+/**
+ * CRON diário às 09:00 BRT para notificações push de pagamento e bloqueio:
+ * - Dia do vencimento (dia 5): lembrete de pagamento
+ * - Início da carência (dia 6): mensalidade em aberto
+ * - Pré-bloqueio (dia 13 e dia 15): alerta antes de bloquear
+ * - Bloqueio (dia 16): aviso de acesso bloqueado (ou mensalidade em atraso)
+ */
+exports.paymentNotificationsCron = onSchedule(
+  {
+    schedule: '0 9 * * *',
+    timeZone: 'America/Sao_Paulo',
+    region: REGION,
+    maxInstances: 1,
+  },
+  async () => {
+    const db = admin.firestore();
+    const now = new Date();
+    const { day, yyyyMm, yyyyMmDd } = getBrasiliaDateTimeParts(now);
+
+    const settingsSnap = await db.collection('billingSettings').doc('default').get();
+    const settings = settingsSnap.exists ? settingsSnap.data() : {};
+    const dueDay = Number(settings.dueDay || BILLING_DUE_DAY);
+    const graceDay = Number(settings.graceUntilDay || BILLING_GRACE_UNTIL_DAY);
+
+    const stage = getPaymentNotificationStage(day, dueDay, graceDay);
+    if (!stage) return;
+
+    const [usersSnap, studentsSnap, paymentsSnap] = await Promise.all([
+      db.collection('users').where('active', '==', true).get(),
+      db.collection('students').get(),
+      db.collection('payments').where('referenceMonth', '==', yyyyMm).get(),
+    ]);
+
+    const studentByUid = new Map();
+    for (const sDoc of studentsSnap.docs) {
+      const sData = { id: sDoc.id, ...sDoc.data() };
+      studentByUid.set(sDoc.id, sData);
+      if (sData.uid) {
+        studentByUid.set(sData.uid, sData);
+      }
+    }
+
+    const paymentByUid = new Map();
+    for (const pDoc of paymentsSnap.docs) {
+      const pData = pDoc.data();
+      if (pData.payerUid) paymentByUid.set(pData.payerUid, pData);
+      if (pData.studentUid && !paymentByUid.has(pData.studentUid)) {
+        paymentByUid.set(pData.studentUid, pData);
+      }
+      if (pData.studentId && !paymentByUid.has(pData.studentId)) {
+        paymentByUid.set(pData.studentId, pData);
+      }
+    }
+
+    for (const uDoc of usersSnap.docs) {
+      const uid = uDoc.id;
+      const user = uDoc.data();
+      const student = studentByUid.get(uid) || null;
+      const payment = paymentByUid.get(uid) || null;
+
+      const notification = evaluatePaymentNotificationForMember({
+        uid,
+        user,
+        student,
+        payment,
+        settings,
+        now,
+      });
+
+      if (!notification) continue;
+
+      const claimed = await claimNotificationLog(db, notification.dedupeKey, {
+        type: 'payment',
+        uid,
+        stage: notification.stage,
+        referenceMonth: yyyyMm,
+        date: yyyyMmDd,
+      });
+      if (!claimed) continue;
+
+      try {
+        await sendPushToUids(db, {
+          uids: [uid],
+          category: 'payment',
+          title: notification.title,
+          body: notification.body,
+          url: notification.url,
+          tag: notification.tag,
+        });
+      } catch (err) {
+        console.warn(`Falha ao enviar push financeiro para ${uid}:`, err.message);
+      }
+    }
+  },
+);
+
+/**
+ * CRON a cada 5 minutos para avisar alunos cadastrados no polo nos horários de treino:
+ * - 30 minutos antes do início da aula (abertura da janela de check-in)
+ * - No início da aula (apenas para quem ainda não fez check-in no dia)
+ */
+exports.classScheduleNotificationsCron = onSchedule(
+  {
+    schedule: '*/5 * * * *',
+    timeZone: 'America/Sao_Paulo',
+    region: REGION,
+    maxInstances: 1,
+  },
+  async () => {
+    const db = admin.firestore();
+    const now = new Date();
+    const { dayOfWeek, yyyyMmDd } = getBrasiliaDateTimeParts(now);
+
+    const schedulesSnap = await db
+      .collection('classSchedules')
+      .where('active', '==', true)
+      .where('daysOfWeek', 'array-contains', dayOfWeek)
+      .get();
+
+    if (schedulesSnap.empty) return;
+
+    const schedules = schedulesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const reminders = evaluateScheduleRemindersDue({
+      schedules,
+      now,
+      leadMinutes: 30,
+      windowMinutes: 10,
+    });
+
+    if (reminders.length === 0) return;
+
+    const poloNameCache = new Map();
+    const activeStudentsCache = new Map();
+    const checkedInCache = new Map();
+
+    for (const reminder of reminders) {
+      const { schedule, stage, dedupeKey } = reminder;
+      const poloId = schedule.poloId;
+      if (!poloId) continue;
+
+      const claimed = await claimNotificationLog(db, dedupeKey, {
+        type: 'schedule',
+        scheduleId: schedule.id,
+        poloId,
+        stage,
+        date: yyyyMmDd,
+      });
+      if (!claimed) continue;
+
+      if (!poloNameCache.has(poloId)) {
+        const poloSnap = await db.collection('polos').doc(poloId).get();
+        poloNameCache.set(poloId, poloSnap.exists ? String(poloSnap.data().name || '') : '');
+      }
+      const poloName = poloNameCache.get(poloId) || '';
+
+      if (!activeStudentsCache.has(poloId)) {
+        const studentsSnap = await db
+          .collection('students')
+          .where('poloId', '==', poloId)
+          .where('status', '==', 'ativo')
+          .get();
+        activeStudentsCache.set(poloId, studentsSnap.docs);
+      }
+      const studentDocs = activeStudentsCache.get(poloId) || [];
+      if (studentDocs.length === 0) continue;
+
+      let checkedInUids = null;
+      if (stage === 'at_start') {
+        if (!checkedInCache.has(poloId)) {
+          const attSnap = await db
+            .collection('attendances')
+            .where('poloId', '==', poloId)
+            .where('date', '==', yyyyMmDd)
+            .get();
+          const set = new Set();
+          for (const aDoc of attSnap.docs) {
+            const a = aDoc.data();
+            if (a.studentUid) set.add(a.studentUid);
+            if (a.studentId) set.add(a.studentId);
+          }
+          checkedInCache.set(poloId, set);
+        }
+        checkedInUids = checkedInCache.get(poloId);
+      }
+
+      const targetUids = [];
+      for (const sDoc of studentDocs) {
+        const s = sDoc.data();
+        const uid = s.uid || sDoc.id;
+        if (!uid) continue;
+        if (checkedInUids && (checkedInUids.has(uid) || checkedInUids.has(sDoc.id))) {
+          continue;
+        }
+        targetUids.push(uid);
+      }
+
+      if (targetUids.length === 0) continue;
+
+      const content = buildScheduleNotificationContent({
+        schedule,
+        poloName,
+        stage,
+      });
+
+      try {
+        await sendPushToUids(db, {
+          uids: targetUids,
+          category: 'schedule',
+          title: content.title,
+          body: content.body,
+          url: content.url,
+          tag: content.tag,
+        });
+      } catch (err) {
+        console.warn(
+          `Falha ao enviar push de horário (${schedule.id} / ${stage}):`,
+          err.message,
+        );
+      }
+    }
+  },
+);
+
+/**
+ * Envia uma notificação push de teste para os dispositivos habilitados do usuário autenticado.
+ */
+exports.sendTestPushNotification = onCall(
+  { region: REGION, cors: true, maxInstances: 5 },
+  async (request) => {
+    const caller = await getCallerProfile(request);
+    const db = admin.firestore();
+    const result = await sendPushToUids(db, {
+      uids: [caller.uid],
+      category: 'test',
+      title: 'Notificações IFPJJ ativas!',
+      body: 'Você receberá avisos de mensalidade, bloqueio e horários de treino do seu polo.',
+      url: '/perfil',
+      tag: `ifpjj-test-${Date.now()}`,
+    });
+
+    return {
+      sentCount: result.sentCount,
+      tokenCount: result.tokenCount,
+    };
   },
 );

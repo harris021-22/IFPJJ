@@ -218,13 +218,27 @@ service cloud.firestore {
             'updatedAt'
           ])
         )
-        // Usuário pode atualizar apenas seu próprio nome e foto de perfil (nunca role, active, poloIds ou billing)
+        // Usuário pode atualizar apenas seu próprio nome, foto e preferências de notificação (nunca role, active, poloIds ou billing)
         || (
           request.auth.uid == uid
           && request.resource.data.role == resource.data.role
           && request.resource.data.active == resource.data.active
           && request.resource.data.poloIds == resource.data.poloIds
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photoUrl', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name',
+            'photoUrl',
+            'notificationPreferences',
+            'updatedAt'
+          ])
+          && (
+            request.resource.data.get('notificationPreferences', null) == null
+            || (
+              request.resource.data.get('notificationPreferences', null) is map
+              && request.resource.data.notificationPreferences.keys().hasOnly(['payments', 'schedules'])
+              && request.resource.data.notificationPreferences.get('payments', true) is bool
+              && request.resource.data.notificationPreferences.get('schedules', true) is bool
+            )
+          )
           && (
             request.resource.data.get('photoUrl', null) == null
             || (
@@ -869,6 +883,43 @@ service cloud.firestore {
 
       allow delete: if isAdmin()
         || (isProfessor() && isAssignedToPolo(resource.data.poloId));
+    }
+
+    // ---------- Coleção pushTokens/{tokenId} ----------
+
+    function isValidPushTokenPayload() {
+      let data = request.resource.data;
+      return data.uid == request.auth.uid
+        && data.token is string
+        && data.token.size() >= 20
+        && data.token.size() <= 4096
+        && data.enabled is bool
+        && data.notifyPayments is bool
+        && data.notifySchedules is bool;
+    }
+
+    match /pushTokens/{tokenId} {
+      allow get: if isAuthenticated()
+        && (isAdmin() || resource == null || resource.data.uid == request.auth.uid);
+
+      allow list: if isAuthenticated()
+        && (isAdmin() || resource.data.uid == request.auth.uid);
+
+      allow create: if isActiveUser() && isValidPushTokenPayload();
+
+      allow update: if isActiveUser()
+        && resource.data.uid == request.auth.uid
+        && isValidPushTokenPayload();
+
+      allow delete: if isAuthenticated()
+        && (isAdmin() || resource.data.uid == request.auth.uid);
+    }
+
+    // ---------- Coleção notificationLogs/{logId} ----------
+
+    match /notificationLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
   }
 }

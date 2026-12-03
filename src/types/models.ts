@@ -56,6 +56,24 @@ export interface UserBillingFields {
   manualAccessOverrideUntil?: Timestamp | string | null;
 }
 
+export interface NotificationPreferences {
+  payments: boolean;
+  schedules: boolean;
+}
+
+export interface PushTokenRecord {
+  id: string;
+  uid: string;
+  token: string;
+  platform: 'ios' | 'android' | 'desktop' | 'web';
+  userAgent: string;
+  enabled: boolean;
+  notifyPayments: boolean;
+  notifySchedules: boolean;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
 export interface UserProfile extends UserBillingFields {
   uid: string;
   name: string;
@@ -64,6 +82,7 @@ export interface UserProfile extends UserBillingFields {
   poloIds: string[];
   active: boolean;
   photoUrl?: string | null;
+  notificationPreferences?: NotificationPreferences | null;
   createdAt?: Timestamp | string | null;
   updatedAt?: Timestamp | string | null;
 }
