@@ -46,6 +46,7 @@ interface StudentDetailModalProps {
   onEdit?: (student: Student) => void;
   onPromote?: (student: Student) => void;
   onQuickPay?: (student: Student) => void;
+  onChangeRole?: () => void;
   onRestoreHistory?: (student: Student) => Promise<void> | void;
   restoringHistory?: boolean;
   onAttendanceChanged?: (updated?: Partial<Student> & { id: string }) => void;
@@ -66,6 +67,7 @@ export function StudentDetailModal({
   onEdit,
   onPromote,
   onQuickPay,
+  onChangeRole,
   onRestoreHistory,
   restoringHistory = false,
   onAttendanceChanged,
@@ -164,7 +166,7 @@ export function StudentDetailModal({
             </div>
           </div>
 
-          {canManage || onPromote ? (
+          {canManage || onPromote || onChangeRole ? (
             <div className="flex flex-wrap gap-2">
               {canManage && onEdit ? (
                 <button
@@ -176,6 +178,18 @@ export function StudentDetailModal({
                   className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                 >
                   Editar Ficha
+                </button>
+              ) : null}
+              {onChangeRole ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onChangeRole();
+                  }}
+                  className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Alterar Cargo
                 </button>
               ) : null}
               {onPromote ? (

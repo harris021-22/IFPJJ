@@ -153,7 +153,7 @@ export function AdminDashboardPage() {
               icon={Building2}
             />
             <StatCard
-              label="Professores Faixa Preta"
+              label="Professores"
               value={metrics.activeProfessors}
               hint="Ativos na rede"
               icon={ShieldCheck}

@@ -30,6 +30,7 @@ import {
 } from '../../schemas/polo';
 import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
 import { cleanupOrphanPoloIds, listPolos } from '../../services/polos';
+import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import {
   listAllStudents,
   promoteStudentBelt,
@@ -43,9 +44,20 @@ import {
   toggleUserActive,
   updateStaffAccount,
 } from '../../services/users';
-import type { BeltColor, Polo, Student, UserProfile, UserRole } from '../../types/models';
+import type {
+  BeltColor,
+  BillingSettings,
+  Polo,
+  Student,
+  UserProfile,
+  UserRole,
+} from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import {
+  CompactStudentDotLegend,
+  CompactStudentMobileRow,
+} from '../../components/students/CompactStudentMobileRow';
 import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { StudentDetailModal } from '../../components/students/StudentDetailModal';
 import { StudentFormModal } from '../../components/students/StudentFormModal';
@@ -68,6 +80,9 @@ export function AdminProfessorsPage() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [polos, setPolos] = useState<Polo[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
+  const [billingSettings, setBillingSettings] = useState<BillingSettings>(
+    DEFAULT_BILLING_SETTINGS,
+  );
   const [loading, setLoading] = useState(true);
   const [staffFilter, setStaffFilter] = useState<StaffFilter>('todos');
   const [searchTerm, setSearchTerm] = useState('');
@@ -154,8 +169,12 @@ export function AdminProfessorsPage() {
 
   useEffect(() => {
     loadData();
+    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
+    return () => unsubBilling();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const today = getTodayDateString();
 
   const poloNameMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
 
@@ -702,7 +721,38 @@ export function AdminProfessorsPage() {
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <div className="overflow-x-auto">
+          <CompactStudentDotLegend />
+          <ul className="divide-y divide-slate-100 md:hidden">
+            {filteredStaff.map((member) => {
+              const memberStudent = buildFallbackStudent(member);
+              const isPresentToday = memberStudent.lastCheckInDate === today;
+              const canMarkAttendance =
+                member.active &&
+                canStaffManageStudentAttendance(userProfile, memberStudent, {
+                  targetRole: member.role,
+                  fallbackPoloIds: member.poloIds.length
+                    ? member.poloIds
+                    : polos.map((p) => p.id),
+                });
+              return (
+                <CompactStudentMobileRow
+                  key={member.uid}
+                  student={memberStudent}
+                  billingSettings={billingSettings}
+                  isPresentToday={isPresentToday}
+                  canLaunchAttendance={canMarkAttendance}
+                  onLaunchAttendance={() =>
+                    setManualAttendanceMember({
+                      user: member,
+                      student: memberStudent,
+                    })
+                  }
+                  onOpenDetail={() => openMemberDetail(member)}
+                />
+              );
+            })}
+          </ul>
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 uppercase">
                 <tr>
@@ -1394,6 +1444,11 @@ export function AdminProfessorsPage() {
             ? () => setPromotingMember(detailMember)
             : undefined
         }
+        onChangeRole={
+          detailMember && canEditTarget(detailMember.user)
+            ? () => openEdit(detailMember.user)
+            : undefined
+        }
         onRestoreHistory={
           detailMember && canEditMemberProfile(detailMember.user)
             ? () => handleRestoreMemberHistory(detailMember.user)
@@ -1401,6 +1456,13 @@ export function AdminProfessorsPage() {
         }
         restoringHistory={
           Boolean(detailMember && restoringUid === detailMember.user.uid)
+        }
+        onDelete={
+          detailMember && canEditTarget(detailMember.user)
+            ? () => {
+                void handleDeleteStaff(detailMember.user);
+              }
+            : undefined
         }
       />
 

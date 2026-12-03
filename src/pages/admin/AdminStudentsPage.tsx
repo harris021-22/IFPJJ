@@ -6,6 +6,7 @@ import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
 import type { SinglePaymentValues } from '../../schemas/payment';
 import { createOrUpdateDirectPayment } from '../../services/payments';
+import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { listPolos } from '../../services/polos';
 import {
   approveStudent,
@@ -17,10 +18,14 @@ import {
   updateStudent,
 } from '../../services/students';
 import { isStaffOnlyRole, listAllUsers } from '../../services/users';
-import type { Polo, Student, UserProfile } from '../../types/models';
+import type { BillingSettings, Polo, Student, UserProfile } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import {
+  CompactStudentDotLegend,
+  CompactStudentMobileRow,
+} from '../../components/students/CompactStudentMobileRow';
 import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { StudentDetailModal } from '../../components/students/StudentDetailModal';
 import { StudentFormModal } from '../../components/students/StudentFormModal';
@@ -39,6 +44,9 @@ export function AdminStudentsPage() {
   const [polos, setPolos] = useState<Polo[]>([]);
   const [professors, setProfessors] = useState<UserProfile[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [billingSettings, setBillingSettings] = useState<BillingSettings>(
+    DEFAULT_BILLING_SETTINGS,
+  );
   const [loading, setLoading] = useState(true);
   const [restoringHistory, setRestoringHistory] = useState(false);
 
@@ -132,8 +140,12 @@ export function AdminStudentsPage() {
 
   useEffect(() => {
     loadData();
+    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
+    return () => unsubBilling();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const today = getTodayDateString();
 
   const poloMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
   const profMap = useMemo(() => new Map(professors.map((p) => [p.uid, p.name])), [professors]);
@@ -422,7 +434,44 @@ export function AdminStudentsPage() {
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <div className="overflow-x-auto">
+          <CompactStudentDotLegend />
+          <ul className="divide-y divide-slate-100 md:hidden">
+            {filtered.map((s) => {
+              const missingPolo = !hasValidPolo(s);
+              const isPresentToday = s.lastCheckInDate === today;
+              const canLaunchAttendance = hasValidPolo(s) && s.status === 'ativo';
+              return (
+                <CompactStudentMobileRow
+                  key={s.id}
+                  student={s}
+                  billingSettings={billingSettings}
+                  isPresentToday={isPresentToday}
+                  canLaunchAttendance={canLaunchAttendance}
+                  onLaunchAttendance={() => setManualAttendanceStudent(s)}
+                  onOpenDetail={() => setDetailStudent(s)}
+                  primaryCustomAction={
+                    s.status === 'pendente_aprovacao'
+                      ? {
+                          label: 'Aprovar',
+                          onClick: () => handleApprove(s),
+                        }
+                      : missingPolo
+                        ? {
+                            label: 'Vincular',
+                            onClick: () => {
+                              setEditingStudent(s);
+                              setFormOpen(true);
+                            },
+                            className:
+                              'min-h-9 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-700',
+                          }
+                        : null
+                  }
+                />
+              );
+            })}
+          </ul>
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 uppercase">
                 <tr>

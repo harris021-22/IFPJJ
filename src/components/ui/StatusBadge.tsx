@@ -1,5 +1,6 @@
 import type { PaymentStatus, StudentStatus, UserRole } from '../../types/models';
 import { ROLE_LABELS } from '../../config/brand';
+import type { StudentDotTone } from '../../lib/attendance';
 
 export function StudentStatusBadge({ status }: { status: StudentStatus }) {
   const styles: Record<StudentStatus, { label: string; className: string }> = {
@@ -88,5 +89,22 @@ export function RoleBadge({ role }: { role: UserRole }) {
     >
       {ROLE_LABELS[role]}
     </span>
+  );
+}
+
+export function StudentStatusDot({
+  label,
+  dotClassName,
+}: {
+  tone?: StudentDotTone;
+  label: string;
+  dotClassName: string;
+}) {
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${dotClassName}`}
+    />
   );
 }

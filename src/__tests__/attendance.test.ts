@@ -8,6 +8,7 @@ import {
   formatAttendanceProvenance,
   getAttendanceMethodBadge,
   getManualAttendanceBillingWarning,
+  getStudentFinancialDotInfo,
 } from '../lib/attendance';
 import { shiftDateString } from '../lib/dates';
 import type { BillingSettings, Student, UserProfile } from '../types/models';
@@ -353,5 +354,64 @@ describe('Presença Manual, Retroativa, Desfazer e Transparência — IFPJJ', ()
     expect(legacyQrProv.compactSummary).toBe('QR Code: João Pedro');
 
     expect(shiftDateString('2026-12-01', -1)).toBe('2026-11-30');
+  });
+
+  it('define corretamente a cor da bolinha financeira mobile (verde, azul, amarelo, vermelho e cinza)', () => {
+    const graceDate = new Date('2026-12-10T12:00:00.000-03:00');
+    const afterGraceDate = new Date('2026-12-18T12:00:00.000-03:00');
+
+    expect(
+      getStudentFinancialDotInfo({
+        student: makeStudent({ paymentStatus: 'pago' }),
+        billingSettings,
+        now: graceDate,
+      }).tone,
+    ).toBe('green');
+
+    expect(
+      getStudentFinancialDotInfo({
+        student: makeStudent({ paymentStatus: 'bolsista', billingExempt: false }),
+        billingSettings,
+        now: afterGraceDate,
+      }).tone,
+    ).toBe('blue');
+
+    expect(
+      getStudentFinancialDotInfo({
+        student: makeStudent({ paymentStatus: 'pendente', billingExempt: true }),
+        billingSettings,
+        now: afterGraceDate,
+      }).tone,
+    ).toBe('blue');
+
+    expect(
+      getStudentFinancialDotInfo({
+        student: makeStudent({
+          paymentStatus: 'atrasado',
+          accessValidUntil: '2026-12-15T23:59:59.999-03:00',
+        }),
+        billingSettings,
+        now: graceDate,
+      }).tone,
+    ).toBe('yellow');
+
+    expect(
+      getStudentFinancialDotInfo({
+        student: makeStudent({
+          paymentStatus: 'atrasado',
+          accessValidUntil: '2026-12-15T23:59:59.999-03:00',
+        }),
+        billingSettings,
+        now: afterGraceDate,
+      }).tone,
+    ).toBe('red');
+
+    expect(
+      getStudentFinancialDotInfo({
+        student: makeStudent({ status: 'inativo', paymentStatus: 'pago' }),
+        billingSettings,
+        now: graceDate,
+      }).tone,
+    ).toBe('gray');
   });
 });

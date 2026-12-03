@@ -22,6 +22,7 @@ import {
   subscribePoloTodayCheckInRequests,
   subscribeTodayAttendances,
 } from '../../services/attendance';
+import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { createOrUpdateDirectPayment } from '../../services/payments';
 import {
   createStudentByStaff,
@@ -34,10 +35,20 @@ import {
   updateStudent,
 } from '../../services/students';
 import { isStaffOnlyRole, listMonitorsByPolo } from '../../services/users';
-import type { Attendance, Student, UserProfile, UserRole } from '../../types/models';
+import type {
+  Attendance,
+  BillingSettings,
+  Student,
+  UserProfile,
+  UserRole,
+} from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { DirectStudentPaymentModal } from '../../components/payments/PaymentModals';
 import { BeltPromotionModal } from '../../components/students/BeltPromotionModal';
+import {
+  CompactStudentDotLegend,
+  CompactStudentMobileRow,
+} from '../../components/students/CompactStudentMobileRow';
 import {
   ManualAttendanceModal,
   type ManualAttendanceChangedPayload,
@@ -75,6 +86,9 @@ export function ProfessorDashboardPage() {
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [pendingCheckInsCount, setPendingCheckInsCount] = useState(0);
   const [todayAttendances, setTodayAttendances] = useState<Attendance[]>([]);
+  const [billingSettings, setBillingSettings] = useState<BillingSettings>(
+    DEFAULT_BILLING_SETTINGS,
+  );
 
   const today = getTodayDateString();
 
@@ -214,6 +228,11 @@ export function ProfessorDashboardPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPoloId, canManage]);
+
+  useEffect(() => {
+    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
+    return () => unsubBilling();
+  }, []);
 
   useEffect(() => {
     if (!selectedPoloId) {
@@ -566,7 +585,46 @@ export function ProfessorDashboardPage() {
             />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-              <div className="overflow-x-auto">
+              <CompactStudentDotLegend />
+              <ul className="divide-y divide-slate-100 md:hidden">
+                {filtered.map((s) => {
+                  const missingPolo =
+                    !s.poloId && (!s.memberRole || s.memberRole === 'aluno');
+                  const isPresentToday =
+                    todayAttendanceMap.has(s.id) || s.lastCheckInDate === today;
+                  const canLaunchAttendance =
+                    s.status === 'ativo' &&
+                    canStaffManageStudentAttendance(userProfile, s, {
+                      targetRole: s.memberRole ?? 'aluno',
+                      fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
+                    });
+                  return (
+                    <CompactStudentMobileRow
+                      key={s.id}
+                      student={s}
+                      billingSettings={billingSettings}
+                      isPresentToday={isPresentToday}
+                      canLaunchAttendance={canLaunchAttendance}
+                      onLaunchAttendance={() => setManualAttendanceStudent(s)}
+                      onOpenDetail={() => setDetailStudent(s)}
+                      primaryCustomAction={
+                        canManage && missingPolo
+                          ? {
+                              label: 'Vincular',
+                              onClick: () => {
+                                setEditingStudent(s);
+                                setFormOpen(true);
+                              },
+                              className:
+                                'min-h-9 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-700',
+                            }
+                          : null
+                      }
+                    />
+                  );
+                })}
+              </ul>
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 uppercase">
                     <tr>
