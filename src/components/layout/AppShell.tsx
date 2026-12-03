@@ -353,11 +353,11 @@ export function AppShell({
 
       {/* Mobile Header */}
       <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
             aria-label="Abrir menu"
           >
             <Menu className="h-5 w-5" />
@@ -367,7 +367,14 @@ export function AppShell({
             <p className="truncate text-xs text-slate-500">{title}</p>
           </div>
         </div>
-        <RoleBadge role={userProfile.role} />
+        <div className="flex shrink-0 items-center gap-2">
+          <RoleBadge role={userProfile.role} />
+          <img
+            src="/icons/logo.png"
+            alt={BRAND.shortName}
+            className="h-9 w-9 rounded-full border border-slate-200 bg-white object-contain p-0.5 shadow-2xs"
+          />
+        </div>
       </header>
 
       {/* Mobile Drawer */}
