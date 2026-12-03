@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
   BarChart3,
@@ -21,6 +21,13 @@ import {
 } from 'lucide-react';
 import { BRAND } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import {
+  evaluateHorizontalTabSwipe,
+  MOBILE_SWIPE_MAX_WIDTH,
+  resolveActiveMobileTabIndex,
+  SWIPE_EDGE_GUARD_PX,
+  type SwipeDirection,
+} from '../../lib/swipeNavigation';
 import type { Polo, UserRole } from '../../types/models';
 import { RoleBadge } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
@@ -87,6 +94,39 @@ function getNavItems(role: UserRole): NavItem[] {
   ];
 }
 
+function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
+  if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]')) {
+    return true;
+  }
+
+  let el: Element | null =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+
+  if (
+    el?.closest(
+      'input, textarea, select, label, [contenteditable="true"], video, #qr-reader, .recharts-wrapper, [data-no-swipe="true"]',
+    )
+  ) {
+    return true;
+  }
+
+  while (el && el !== document.body) {
+    if (el.scrollWidth > el.clientWidth + 4 && typeof window !== 'undefined') {
+      const overflowX = window.getComputedStyle(el).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') {
+        return true;
+      }
+    }
+    el = el.parentElement;
+  }
+
+  return false;
+}
+
 interface AppShellProps {
   title: string;
   subtitle?: string;
@@ -108,13 +148,125 @@ export function AppShell({
 }: AppShellProps) {
   const { userProfile, studentProfile, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    axisLock: 'horizontal' | 'vertical' | null;
+  } | null>(null);
   const currentAvatarUrl = studentProfile?.photoUrl ?? userProfile?.photoUrl ?? null;
 
   const navItems = useMemo(
     () => (userProfile ? getNavItems(userProfile.role) : []),
     [userProfile],
   );
+
+  const mobileTabs = useMemo(() => navItems.slice(0, 5), [navItems]);
+  const mobileTabPaths = useMemo(() => mobileTabs.map((item) => item.to), [mobileTabs]);
+  const activeMobileTabIndex = useMemo(
+    () => resolveActiveMobileTabIndex(location.pathname, mobileTabPaths),
+    [location.pathname, mobileTabPaths],
+  );
+
+  useEffect(() => {
+    swipeRef.current = null;
+    setDragOffsetX(0);
+  }, [location.pathname]);
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (mobileDrawerOpen) return;
+    if (typeof window === 'undefined' || window.innerWidth >= MOBILE_SWIPE_MAX_WIDTH) return;
+    if (activeMobileTabIndex < 0 || mobileTabs.length < 2) return;
+    if (e.touches.length !== 1) return;
+
+    const touch = e.touches[0];
+    if (
+      touch.clientX < SWIPE_EDGE_GUARD_PX ||
+      touch.clientX > window.innerWidth - SWIPE_EDGE_GUARD_PX
+    ) {
+      return;
+    }
+    if (shouldIgnoreSwipeTarget(e.target)) return;
+
+    swipeRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      axisLock: null,
+    };
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    const state = swipeRef.current;
+    if (!state) return;
+    if (e.touches.length !== 1) {
+      swipeRef.current = null;
+      setDragOffsetX(0);
+      return;
+    }
+
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+
+    if (!state.axisLock) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      state.axisLock = Math.abs(dy) >= Math.abs(dx) ? 'vertical' : 'horizontal';
+    }
+
+    if (state.axisLock === 'vertical') return;
+
+    const hasTarget =
+      dx < 0 ? activeMobileTabIndex + 1 < mobileTabs.length : activeMobileTabIndex - 1 >= 0;
+    const damped = hasTarget
+      ? Math.max(-32, Math.min(32, dx * 0.28))
+      : Math.max(-10, Math.min(10, dx * 0.08));
+    setDragOffsetX(damped);
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const state = swipeRef.current;
+    swipeRef.current = null;
+    setDragOffsetX(0);
+    if (!state || state.axisLock === 'vertical' || typeof window === 'undefined') return;
+
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+
+    const result = evaluateHorizontalTabSwipe({
+      startX: state.startX,
+      startY: state.startY,
+      endX: touch.clientX,
+      endY: touch.clientY,
+      durationMs: Date.now() - state.startTime,
+      viewportWidth: window.innerWidth,
+      currentIndex: activeMobileTabIndex,
+      tabPaths: mobileTabPaths,
+    });
+
+    if (result) {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      navigate(result.targetPath, { state: { swipeDirection: result.direction } });
+    }
+  };
+
+  const handleTouchCancel = () => {
+    swipeRef.current = null;
+    setDragOffsetX(0);
+  };
+
+  const swipeDirection = (
+    location.state as { swipeDirection?: SwipeDirection } | null | undefined
+  )?.swipeDirection;
+  const swipeAnimClass =
+    swipeDirection === 'next'
+      ? 'animate-swipe-next'
+      : swipeDirection === 'prev'
+        ? 'animate-swipe-prev'
+        : '';
 
   const handleLogout = async () => {
     await logout();
@@ -124,7 +276,7 @@ export function AppShell({
   if (!userProfile) return null;
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] text-slate-900">
+    <div className="min-h-screen overflow-x-clip bg-[#F8F9FA] text-slate-900">
       {/* Sidebar Desktop */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-800 bg-[#0F172A] text-slate-100 lg:flex">
         <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-4">
@@ -276,8 +428,23 @@ export function AppShell({
       ) : null}
 
       {/* Main Content */}
-      <div className="pb-24 lg:pl-64 lg:pb-10">
-        <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
+      <div
+        className="pb-24 lg:pl-64 lg:pb-10"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+      >
+        <div
+          className={`mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8 ${
+            dragOffsetX === 0 ? `transition-transform duration-150 ${swipeAnimClass}` : ''
+          }`}
+          style={
+            dragOffsetX !== 0
+              ? { transform: `translate3d(${dragOffsetX}px, 0, 0)` }
+              : undefined
+          }
+        >
           <InstallPwaBanner />
           <PushNotificationBanner />
 
