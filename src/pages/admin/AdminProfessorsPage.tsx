@@ -239,7 +239,7 @@ export function AdminProfessorsPage() {
   const canEditMemberProfile = (target: UserProfile): boolean => {
     if (isDev) return true;
     if (target.uid === userProfile?.uid) return true;
-    if (target.role === 'developer' || target.role === 'admin') return false;
+    if (target.role === 'admin') return false;
     return true;
   };
 

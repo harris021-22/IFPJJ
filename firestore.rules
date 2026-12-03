@@ -156,6 +156,12 @@ service cloud.firestore {
           && resource.data.role in ['aluno', 'monitor', 'professor']
           && request.resource.data.role in ['aluno', 'monitor', 'professor']
         )
+        // Admin pode gerenciar dados/bolsa/financeiro do Desenvolvedor, sem nunca alterar o cargo 'developer'
+        || (
+          hasRole('admin')
+          && resource.data.role == 'developer'
+          && request.resource.data.role == 'developer'
+        )
         // Admin pode vincular/desvincular polos em contas de admin para atuar também como professor de polos
         || (
           hasRole('admin')
@@ -491,10 +497,11 @@ service cloud.firestore {
           && !isDeveloperStudentDoc(resource.data)
         )
         || (
-          // Administrador pode trocar apenas a faixa/graus do Desenvolvedor
+          // Administrador pode gerenciar ficha, bolsa, financeiro, faixa e presenças do Desenvolvedor,
+          // sem nunca alterar o cargo de Desenvolvedor (memberRole)
           hasRole('admin')
           && isDeveloperStudentDoc(resource.data)
-          && isValidBeltPromotionUpdate()
+          && request.resource.data.get('memberRole', 'developer') == 'developer'
         )
         || (
           isProfessor()
@@ -574,13 +581,7 @@ service cloud.firestore {
           );
 
         allow update, delete: if isDeveloper()
-          || (
-            hasRole('admin')
-            && (
-              !exists(/databases/$(database)/documents/students/$(studentId))
-              || !isDeveloperStudentDoc(get(/databases/$(database)/documents/students/$(studentId)).data)
-            )
-          )
+          || hasRole('admin')
           || (
             isProfessor()
             && exists(/databases/$(database)/documents/students/$(studentId))

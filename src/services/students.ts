@@ -725,8 +725,7 @@ export async function upsertMemberProfile(params: {
   const batch = writeBatch(firestore);
 
   const isStaff = isStaffOnlyRole(params.targetUser.role);
-  const isExemptRole =
-    params.targetUser.role === 'admin' || params.targetUser.role === 'developer';
+  const isAlwaysExemptAdmin = params.targetUser.role === 'admin';
   const approvalStatus: ApprovalStatus =
     params.values.status === 'pendente_aprovacao' ? 'pendente' : 'aprovado';
 
@@ -797,7 +796,7 @@ export async function upsertMemberProfile(params: {
   } else {
     const initial = computeInitialAccessOnEnrollment(new Date());
     const isBolsista =
-      isExemptRole ||
+      isAlwaysExemptAdmin ||
       params.values.paymentStatus === 'bolsista' ||
       Boolean(params.targetUser.billingExempt);
     const accessValidUntil =
