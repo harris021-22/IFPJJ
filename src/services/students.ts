@@ -13,7 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { BILLING_DUE_DAY, computeInitialAccessOnEnrollment } from '../lib/billing';
-import { getTodayDateString } from '../lib/dates';
+import { getTodayDateString, isMinorFromBirthDate } from '../lib/dates';
 import { db, tryCallDeleteUserPermanently } from '../lib/firebase';
 import { tryCancelActiveMpSubscription } from './billing';
 import { isStaffOnlyRole } from './users';
@@ -241,6 +241,7 @@ export async function submitStudentOnboarding(
   const batch = writeBatch(firestore);
 
   const initial = computeInitialAccessOnEnrollment(new Date());
+  const normalizedPhotoUrl = values.photoUrl.trim() || null;
   const payload = {
     uid,
     memberRole: 'aluno' as const,
@@ -249,6 +250,7 @@ export async function submitStudentOnboarding(
     phone: values.phone.trim(),
     birthDate: values.birthDate,
     emergencyContact: values.emergencyContact.trim(),
+    photoUrl: normalizedPhotoUrl,
     poloId: values.poloId,
     professorId: values.professorId,
     status: 'pendente_aprovacao' as const,
@@ -279,6 +281,13 @@ export async function submitStudentOnboarding(
     awardedByName: values.fullName.trim(),
     notes: 'Graduação informada no pré-cadastro',
   });
+
+  if (normalizedPhotoUrl) {
+    batch.update(doc(firestore, 'users', uid), {
+      photoUrl: normalizedPhotoUrl,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   await batch.commit();
   return mapStudent(uid, payload);
@@ -508,8 +517,9 @@ export async function rejectStudent(student: Student): Promise<void> {
  */
 export async function deleteStudent(student: Student): Promise<{ authDeleted: boolean }> {
   const cfResult = await tryCallDeleteUserPermanently({
-    targetUid: student.uid ?? student.id,
+    targetUid: student.uid ?? null,
     studentId: student.id,
+    email: student.email || null,
   });
   if (cfResult.usedCloudFunction) {
     return { authDeleted: cfResult.authDeleted };
@@ -1344,7 +1354,10 @@ export async function restoreMemberProfileFromHistory(params: {
   const missingFields: string[] = [];
   if (!recoveredPhone) missingFields.push('Telefone / WhatsApp');
   if (isPlaceholderBirthDate(recoveredBirth)) missingFields.push('Data de nascimento');
-  if (!recoveredEmergency) missingFields.push('Contato de emergência');
+  if (!recoveredEmergency && isMinorFromBirthDate(recoveredBirth)) {
+    missingFields.push('Contato de emergência');
+  }
+  if (!recoveredPhoto) missingFields.push('Foto de perfil');
 
   const finalSnap = await getDoc(studentRef);
   const finalStudent = finalSnap.exists()

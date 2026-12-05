@@ -2,10 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent }
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
-  BarChart3,
+  Bell,
   Building2,
   CalendarClock,
-  CheckCircle2,
   CreditCard,
   History,
   LayoutDashboard,
@@ -21,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BRAND, getHeaderLogoSrc } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import { useMural } from '../../contexts/MuralContext';
 import {
   evaluateHorizontalTabSwipe,
   MOBILE_SWIPE_MAX_WIDTH,
@@ -41,22 +41,15 @@ interface NavItem {
   icon: typeof LayoutDashboard;
 }
 
-function getNavItems(role: UserRole): NavItem[] {
+function getNavItems(role: UserRole, isPoloBillingExempt = false): NavItem[] {
   if (role === 'developer' || role === 'admin') {
     return [
       { to: '/admin', label: 'Painel Central', shortLabel: 'Painel', icon: LayoutDashboard },
-      { to: '/admin/polos', label: 'Polos', icon: Building2 },
-      { to: '/professor/qrcode', label: 'Presença & QR', shortLabel: 'Presença', icon: QrCode },
-      { to: '/equipe/checkin', label: 'Meu Check-in', shortLabel: 'Check-in', icon: CheckCircle2 },
-      { to: '/professor/horarios', label: 'Horários', icon: CalendarClock },
-      { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
-      { to: '/admin/professores', label: 'Usuários & Cargos', shortLabel: 'Usuários', icon: ShieldCheck },
-      { to: '/admin/alunos', label: 'Todos os Alunos', shortLabel: 'Alunos', icon: Users },
-      { to: '/admin/analise', label: 'Análise', icon: BarChart3 },
+      { to: '/professor/qrcode', label: 'Presença & Check-in', shortLabel: 'Presença', icon: QrCode },
+      { to: '/admin/alunos', label: 'Alunos & Equipe', shortLabel: 'Pessoas', icon: Users },
       { to: '/admin/financeiro', label: 'Financeiro', icon: CreditCard },
-      ...(role === 'developer'
-        ? [{ to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet }]
-        : []),
+      { to: '/mural', label: 'Mural & Avisos', shortLabel: 'Mural', icon: Bell },
+      { to: '/admin/polos', label: 'Polos & Horários', shortLabel: 'Polos', icon: Building2 },
       { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
     ];
   }
@@ -64,13 +57,17 @@ function getNavItems(role: UserRole): NavItem[] {
   if (role === 'professor') {
     return [
       { to: '/professor', label: 'Alunos do Polo', shortLabel: 'Alunos', icon: Users },
-      { to: '/professor/qrcode', label: 'Presença & QR', shortLabel: 'Presença', icon: QrCode },
-      { to: '/equipe/checkin', label: 'Meu Check-in', shortLabel: 'Check-in', icon: CheckCircle2 },
+      { to: '/professor/qrcode', label: 'Presença & Check-in', shortLabel: 'Presença', icon: QrCode },
       { to: '/professor/horarios', label: 'Horários', icon: CalendarClock },
       { to: '/professor/aprovacoes', label: 'Aprovações', icon: UserCheck },
       { to: '/professor/monitores', label: 'Monitores', icon: ShieldCheck },
-      { to: '/professor/financeiro', label: 'Financeiro', icon: CreditCard },
-      { to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet },
+      ...(!isPoloBillingExempt
+        ? [
+            { to: '/professor/financeiro', label: 'Financeiro', icon: CreditCard },
+            { to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet },
+          ]
+        : []),
+      { to: '/mural', label: 'Mural & Avisos', shortLabel: 'Mural', icon: Bell },
       { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
     ];
   }
@@ -78,9 +75,11 @@ function getNavItems(role: UserRole): NavItem[] {
   if (role === 'monitor') {
     return [
       { to: '/professor', label: 'Alunos do Polo', shortLabel: 'Alunos', icon: Users },
-      { to: '/professor/qrcode', label: 'Presença & QR', shortLabel: 'Presença', icon: QrCode },
-      { to: '/equipe/checkin', label: 'Meu Check-in', shortLabel: 'Check-in', icon: CheckCircle2 },
-      { to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet },
+      { to: '/professor/qrcode', label: 'Presença & Check-in', shortLabel: 'Presença', icon: QrCode },
+      ...(!isPoloBillingExempt
+        ? [{ to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet }]
+        : []),
+      { to: '/mural', label: 'Mural & Avisos', shortLabel: 'Mural', icon: Bell },
       { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
     ];
   }
@@ -88,9 +87,12 @@ function getNavItems(role: UserRole): NavItem[] {
   return [
     { to: '/aluno', label: 'Início', icon: Award },
     { to: '/aluno/checkin', label: 'Check-in', icon: QrCode },
-    { to: '/minha-mensalidade', label: 'Mensalidade', icon: Wallet },
+    ...(!isPoloBillingExempt
+      ? [{ to: '/minha-mensalidade', label: 'Mensalidade', icon: Wallet }]
+      : []),
     { to: '/aluno/historico', label: 'Histórico', icon: History },
     { to: '/aluno/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
+    { to: '/mural', label: 'Mural de Avisos', shortLabel: 'Mural', icon: Bell },
   ];
 }
 
@@ -146,7 +148,8 @@ export function AppShell({
   actions,
   children,
 }: AppShellProps) {
-  const { userProfile, studentProfile, logout } = useAuth();
+  const { userProfile, studentProfile, isPoloBillingExempt, logout } = useAuth();
+  const { unreadCount } = useMural();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -160,8 +163,8 @@ export function AppShell({
   const currentAvatarUrl = studentProfile?.photoUrl ?? userProfile?.photoUrl ?? null;
 
   const navItems = useMemo(
-    () => (userProfile ? getNavItems(userProfile.role) : []),
-    [userProfile],
+    () => (userProfile ? getNavItems(userProfile.role, isPoloBillingExempt) : []),
+    [userProfile, isPoloBillingExempt],
   );
 
   const mobileTabs = useMemo(() => navItems.slice(0, 5), [navItems]);
@@ -323,7 +326,12 @@ export function AppShell({
                 }
               >
                 <Icon className="h-4.5 w-4.5 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex-1">{item.label}</span>
+                {item.to === '/mural' && unreadCount > 0 ? (
+                  <span className="tabular-nums rounded-full bg-red-500 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                    {unreadCount}
+                  </span>
+                ) : null}
               </NavLink>
             );
           })}
@@ -352,18 +360,20 @@ export function AppShell({
       </aside>
 
       {/* Mobile Header */}
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5 lg:hidden">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700"
             aria-label="Abrir menu"
           >
             <Menu className="h-5 w-5" />
           </button>
           <div className="min-w-0">
-            <p className="truncate text-sm font-extrabold text-slate-900">{BRAND.shortName}</p>
+            <p className="truncate text-base leading-tight font-extrabold text-slate-900">
+              {BRAND.shortName}
+            </p>
             <p className="truncate text-xs text-slate-500">{title}</p>
           </div>
         </div>
@@ -372,7 +382,7 @@ export function AppShell({
           <img
             src={getHeaderLogoSrc()}
             alt={BRAND.shortName}
-            className="h-9 w-9 rounded-full border border-slate-200 bg-white object-contain p-0.5 shadow-2xs"
+            className="h-13 w-13 rounded-full border border-slate-200 bg-white object-contain shadow-2xs"
           />
         </div>
       </header>
@@ -426,7 +436,12 @@ export function AppShell({
                     }
                   >
                     <Icon className="h-4.5 w-4.5" />
-                    <span>{item.label}</span>
+                    <span className="flex-1">{item.label}</span>
+                    {item.to === '/mural' && unreadCount > 0 ? (
+                      <span className="tabular-nums rounded-full bg-red-500 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                        {unreadCount}
+                      </span>
+                    ) : null}
                   </NavLink>
                 );
               })}

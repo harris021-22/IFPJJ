@@ -1,13 +1,15 @@
 import { MoreVertical } from 'lucide-react';
 import { getStudentFinancialDotInfo } from '../../lib/attendance';
 import type { BillingSettings, Student } from '../../types/models';
-import { StudentStatusDot } from '../ui/StatusBadge';
+import { RoleBadge, StudentStatusDot } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
 
 interface CompactStudentMobileRowProps {
   student: Student;
   billingSettings?: BillingSettings | null;
   isPresentToday?: boolean;
+  showRoleBadge?: boolean;
+  hidePaymentStatus?: boolean;
   canLaunchAttendance: boolean;
   onLaunchAttendance?: () => void;
   onOpenDetail: () => void;
@@ -22,6 +24,8 @@ export function CompactStudentMobileRow({
   student,
   billingSettings,
   isPresentToday = false,
+  showRoleBadge = false,
+  hidePaymentStatus = false,
   canLaunchAttendance,
   onLaunchAttendance,
   onOpenDetail,
@@ -44,7 +48,10 @@ export function CompactStudentMobileRow({
           <span className="truncate text-sm font-bold text-slate-900">
             {student.fullName}
           </span>
-          <StudentStatusDot {...dotInfo} />
+          {showRoleBadge && student.memberRole && student.memberRole !== 'aluno' ? (
+            <RoleBadge role={student.memberRole} />
+          ) : null}
+          {!hidePaymentStatus ? <StudentStatusDot {...dotInfo} /> : null}
         </div>
       </button>
 
@@ -101,11 +108,11 @@ export function CompactStudentDotLegend() {
       </span>
       <span className="inline-flex items-center gap-1.5">
         <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-400" />
-        Em atraso
+        Pendente
       </span>
       <span className="inline-flex items-center gap-1.5">
         <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-600" />
-        Bloqueado
+        Em atraso
       </span>
     </div>
   );

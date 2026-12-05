@@ -3,6 +3,8 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -17,7 +19,12 @@ import {
   isFirebaseConfigured,
   isPushVapidConfigured,
 } from '../lib/firebase';
-import type { NotificationPreferences, PushTokenRecord } from '../types/models';
+import type {
+  NotificationPreferences,
+  PushAudienceType,
+  PushBroadcast,
+  PushTokenRecord,
+} from '../types/models';
 import { updateUserNotificationPreferences } from './users';
 
 const PUSH_TOKEN_KEY = 'ifpjj_push_token';
@@ -332,4 +339,69 @@ export async function detachPushTokenOnLogout(uid: string): Promise<void> {
   } catch {
     // Nunca impede o logout
   }
+}
+
+function mapPushBroadcast(id: string, data: Record<string, unknown>): PushBroadcast {
+  return {
+    id,
+    title: String(data.title ?? ''),
+    body: String(data.body ?? ''),
+    audienceType: (data.audienceType as PushAudienceType) ?? 'all',
+    audienceLabel: String(data.audienceLabel ?? 'Todos os membros ativos'),
+    poloId: (data.poloId as string | null) ?? null,
+    poloName: (data.poloName as string | null) ?? null,
+    url: String(data.url ?? '/mural'),
+    sentByUid: String(data.sentByUid ?? ''),
+    sentByName: String(data.sentByName ?? 'Administrador'),
+    targetUsersCount: Number(data.targetUsersCount ?? 0),
+    tokenCount: Number(data.tokenCount ?? 0),
+    sentCount: Number(data.sentCount ?? 0),
+    failedCount: Number(data.failedCount ?? 0),
+    createdAt: (data.createdAt as PushBroadcast['createdAt']) ?? null,
+  };
+}
+
+export async function listPushBroadcasts(maxItems = 30): Promise<PushBroadcast[]> {
+  if (!db) return [];
+  const q = query(
+    collection(db, 'pushBroadcasts'),
+    orderBy('createdAt', 'desc'),
+    limit(maxItems),
+  );
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => mapPushBroadcast(d.id, d.data()));
+}
+
+export async function listMyPushBroadcasts(
+  senderUid: string,
+  maxItems = 30,
+): Promise<PushBroadcast[]> {
+  if (!db || !senderUid) return [];
+  const q = query(
+    collection(db, 'pushBroadcasts'),
+    where('sentByUid', '==', senderUid),
+    orderBy('createdAt', 'desc'),
+    limit(maxItems),
+  );
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => mapPushBroadcast(d.id, d.data()));
+}
+
+export async function getActivePushSubscriptionsStats(): Promise<{
+  devicesCount: number;
+  usersCount: number;
+}> {
+  if (!db) return { devicesCount: 0, usersCount: 0 };
+  const snap = await getDocs(
+    query(collection(db, 'pushTokens'), where('enabled', '==', true)),
+  );
+  const uidSet = new Set<string>();
+  snap.docs.forEach((d) => {
+    const uid = d.data().uid;
+    if (typeof uid === 'string' && uid) uidSet.add(uid);
+  });
+  return {
+    devicesCount: snap.size,
+    usersCount: uidSet.size,
+  };
 }

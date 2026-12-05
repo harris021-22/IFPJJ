@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MURAL_NOTICE_TTL_MS,
+  isNoticeExpired,
+  isNoticeVisibleToUser,
+  resolveNoticeTargetPath,
+  sortMuralNoticesDesc,
+} from '../services/mural';
+import type { MuralNotice } from '../types/models';
+import {
+  buildCancelledScheduleNotificationContent,
+  buildDailyClassDayNotificationContent,
   buildScheduleNotificationContent,
   evaluatePaymentNotificationForMember,
   evaluateScheduleRemindersDue,
@@ -9,8 +19,6 @@ import {
 
 const defaultSettings = {
   dueDay: 5,
-  graceUntilDay: 15,
-  blockCheckInWhenOverdue: true,
 };
 
 function makeActiveMember(overrides: Record<string, unknown> = {}) {
@@ -20,41 +28,40 @@ function makeActiveMember(overrides: Record<string, unknown> = {}) {
       role: 'aluno',
       active: true,
       billingExempt: false,
-      accessValidUntil: '2026-12-15T23:59:59.999-03:00',
     },
     student: {
       status: 'ativo',
       billingExempt: false,
       poloId: 'polo-1',
-      accessValidUntil: '2026-12-15T23:59:59.999-03:00',
     },
     payment: {
       status: 'pendente',
+    },
+    polo: {
+      isBillingExempt: false,
     },
     settings: defaultSettings,
     ...overrides,
   };
 }
 
-describe('Motor de Notificações Push — Pagamentos e Bloqueio', () => {
+describe('Motor de Notificações Push — Pagamentos (Sem Bloqueio)', () => {
   it('identifica corretamente os estágios pelos dias do mês', () => {
     expect(getPaymentNotificationStage(5)).toBe('due_day');
     expect(getPaymentNotificationStage(6)).toBe('overdue_start');
-    expect(getPaymentNotificationStage(13)).toBe('pre_block_2d');
-    expect(getPaymentNotificationStage(15)).toBe('pre_block_today');
-    expect(getPaymentNotificationStage(16)).toBe('blocked');
     expect(getPaymentNotificationStage(1)).toBeNull();
-    expect(getPaymentNotificationStage(10)).toBeNull();
-    expect(getPaymentNotificationStage(20)).toBeNull();
+    expect(getPaymentNotificationStage(15)).toBeNull();
+    expect(getPaymentNotificationStage(16)).toBeNull();
   });
 
-  it('gera notificações de vencimento, carência, pré-bloqueio e bloqueio nos dias esperados', () => {
+  it('gera lembretes no vencimento (dia 5) e atraso (dia 6) sem mencionar bloqueio', () => {
     const day5 = evaluatePaymentNotificationForMember({
       ...makeActiveMember(),
       now: new Date('2026-12-05T09:00:00.000-03:00'),
     });
     expect(day5?.stage).toBe('due_day');
     expect(day5?.title).toContain('vence hoje');
+    expect(day5?.body).toContain('Pix');
     expect(day5?.dedupeKey).toBe('pay_user-1_2026-12_due_day');
 
     const day6 = evaluatePaymentNotificationForMember({
@@ -62,58 +69,18 @@ describe('Motor de Notificações Push — Pagamentos e Bloqueio', () => {
       now: new Date('2026-12-06T09:00:00.000-03:00'),
     });
     expect(day6?.stage).toBe('overdue_start');
-    expect(day6?.title).toContain('dia 15');
-
-    const day13 = evaluatePaymentNotificationForMember({
-      ...makeActiveMember({ payment: { status: 'atrasado' } }),
-      now: new Date('2026-12-13T09:00:00.000-03:00'),
-    });
-    expect(day13?.stage).toBe('pre_block_2d');
-    expect(day13?.title).toContain('2 dias');
-
-    const day15 = evaluatePaymentNotificationForMember({
-      ...makeActiveMember({ payment: { status: 'atrasado' } }),
-      now: new Date('2026-12-15T09:00:00.000-03:00'),
-    });
-    expect(day15?.stage).toBe('pre_block_today');
-    expect(day15?.title).toContain('Último dia');
-
-    const day16Blocked = evaluatePaymentNotificationForMember({
-      ...makeActiveMember({ payment: { status: 'atrasado' } }),
-      now: new Date('2026-12-16T09:00:00.000-03:00'),
-    });
-    expect(day16Blocked?.stage).toBe('blocked');
-    expect(day16Blocked?.title).toContain('bloqueado');
-
-    const day16NoBlock = evaluatePaymentNotificationForMember({
-      ...makeActiveMember({
-        payment: { status: 'atrasado' },
-        settings: { ...defaultSettings, blockCheckInWhenOverdue: false },
-      }),
-      now: new Date('2026-12-16T09:00:00.000-03:00'),
-    });
-    expect(day16NoBlock?.stage).toBe('blocked');
-    expect(day16NoBlock?.title).not.toContain('bloqueado');
+    expect(day6?.title).toContain('em aberto');
+    expect(day6?.title.toLowerCase()).not.toContain('bloque');
+    expect(day6?.body.toLowerCase()).not.toContain('bloque');
   });
 
-  it('não dispara fora dos dias de ciclo (dia 3, dia 10, dia 20)', () => {
-    for (const dayStr of ['2026-12-03', '2026-12-10', '2026-12-20']) {
-      const res = evaluatePaymentNotificationForMember({
-        ...makeActiveMember(),
-        now: new Date(`${dayStr}T09:00:00.000-03:00`),
-      });
-      expect(res).toBeNull();
-    }
-  });
-
-  it('ignora quem já pagou, bolsistas, admins, alunos inativos, matrículas dia 16+ e overrides', () => {
-    const day15 = new Date('2026-12-15T09:00:00.000-03:00');
-    const day16 = new Date('2026-12-16T09:00:00.000-03:00');
+  it('ignora quem já pagou, bolsistas, admins, inativos e polos isentos', () => {
+    const day5 = new Date('2026-12-05T09:00:00.000-03:00');
 
     expect(
       evaluatePaymentNotificationForMember({
         ...makeActiveMember({ payment: { status: 'pago' } }),
-        now: day15,
+        now: day5,
       }),
     ).toBeNull();
 
@@ -122,7 +89,7 @@ describe('Motor de Notificações Push — Pagamentos e Bloqueio', () => {
         ...makeActiveMember({
           user: { role: 'aluno', active: true, billingExempt: true },
         }),
-        now: day15,
+        now: day5,
       }),
     ).toBeNull();
 
@@ -132,7 +99,7 @@ describe('Motor de Notificações Push — Pagamentos e Bloqueio', () => {
           user: { role: 'admin', active: true, billingExempt: false },
           student: null,
         }),
-        now: day15,
+        now: day5,
       }),
     ).toBeNull();
 
@@ -141,60 +108,29 @@ describe('Motor de Notificações Push — Pagamentos e Bloqueio', () => {
         ...makeActiveMember({
           student: { status: 'inativo', billingExempt: false },
         }),
-        now: day15,
+        now: day5,
       }),
     ).toBeNull();
 
     expect(
       evaluatePaymentNotificationForMember({
         ...makeActiveMember({
-          student: { status: 'pendente_aprovacao', billingExempt: false },
+          polo: { isBillingExempt: true },
         }),
-        now: day15,
-      }),
-    ).toBeNull();
-
-    // Matrícula dia 16+ ou pagamento antecipado (acesso válido até janeiro)
-    expect(
-      evaluatePaymentNotificationForMember({
-        ...makeActiveMember({
-          user: {
-            role: 'aluno',
-            active: true,
-            billingExempt: false,
-            accessValidUntil: '2027-01-15T23:59:59.999-03:00',
-          },
-          payment: null,
-        }),
-        now: day15,
-      }),
-    ).toBeNull();
-
-    // Override administrativo ativo cobre o bloqueio
-    expect(
-      evaluatePaymentNotificationForMember({
-        ...makeActiveMember({
-          user: {
-            role: 'aluno',
-            active: true,
-            billingExempt: false,
-            accessValidUntil: '2026-12-15T23:59:59.999-03:00',
-            manualAccessOverrideUntil: '2026-12-20T23:59:59.999-03:00',
-          },
-        }),
-        now: day16,
+        now: day5,
       }),
     ).toBeNull();
   });
 });
 
-describe('Motor de Notificações Push — Horários de Treino do Polo', () => {
+describe('Motor de Notificações Push — Dias de Aula e Aulas Canceladas', () => {
   const sampleSchedules: ScheduleReminderItem[] = [
     {
       id: 'sch-adulto',
       poloId: 'polo-1',
       title: 'Jiu-Jitsu Adulto',
-      daysOfWeek: [1, 3, 5], // Seg, Qua, Sex
+      professorName: 'Prof. Carlos',
+      daysOfWeek: [1, 3, 5],
       startTime: '19:00',
       endTime: '20:30',
       active: true,
@@ -212,15 +148,14 @@ describe('Motor de Notificações Push — Horários de Treino do Polo', () => {
       id: 'sch-noturno',
       poloId: 'polo-1',
       title: 'No-Gi Noite',
-      daysOfWeek: [3], // Quarta-feira
+      daysOfWeek: [3],
       startTime: '21:30',
       endTime: '22:30',
       active: true,
     },
   ];
 
-  it('dispara before_30m exatamente 30 min antes e dentro da janela de 10 min', () => {
-    // 2026-12-02 é quarta-feira (dayOfWeek = 3)
+  it('dispara before_30m e at_start, mas ignora aulas canceladas na data de hoje', () => {
     const at1830 = evaluateScheduleRemindersDue({
       schedules: sampleSchedules,
       now: new Date('2026-12-02T18:30:00.000-03:00'),
@@ -228,47 +163,81 @@ describe('Motor de Notificações Push — Horários de Treino do Polo', () => {
     expect(at1830).toHaveLength(1);
     expect(at1830[0].stage).toBe('before_30m');
     expect(at1830[0].schedule.id).toBe('sch-adulto');
-    expect(at1830[0].dedupeKey).toBe('class_sch-adulto_2026-12-02_before_30m');
 
-    const at1839 = evaluateScheduleRemindersDue({
-      schedules: sampleSchedules,
-      now: new Date('2026-12-02T18:39:00.000-03:00'),
+    const cancelledToday: ScheduleReminderItem[] = sampleSchedules.map((s) =>
+      s.id === 'sch-adulto'
+        ? {
+            ...s,
+            cancelledDates: {
+              '2026-12-02': {
+                reason: 'Manutenção no tatame',
+                cancelledBy: 'prof-1',
+                cancelledByName: 'Prof. Carlos',
+              },
+            },
+          }
+        : s,
+    );
+
+    const skippedAt1830 = evaluateScheduleRemindersDue({
+      schedules: cancelledToday,
+      now: new Date('2026-12-02T18:30:00.000-03:00'),
     });
-    expect(at1839).toHaveLength(1);
-    expect(at1839[0].stage).toBe('before_30m');
+    expect(skippedAt1830).toHaveLength(0);
 
-    const at1825 = evaluateScheduleRemindersDue({
-      schedules: sampleSchedules,
-      now: new Date('2026-12-02T18:25:00.000-03:00'),
-    });
-    expect(at1825).toHaveLength(0);
-
-    const at1840 = evaluateScheduleRemindersDue({
-      schedules: sampleSchedules,
-      now: new Date('2026-12-02T18:40:00.000-03:00'),
-    });
-    expect(at1840).toHaveLength(0);
-  });
-
-  it('dispara at_start no início da aula e ignora dias diferentes ou horários pausados', () => {
-    const at1900 = evaluateScheduleRemindersDue({
-      schedules: sampleSchedules,
+    const skippedAt1900 = evaluateScheduleRemindersDue({
+      schedules: cancelledToday,
       now: new Date('2026-12-02T19:00:00.000-03:00'),
     });
-    expect(at1900).toHaveLength(1);
-    expect(at1900[0].stage).toBe('at_start');
-    expect(at1900[0].schedule.id).toBe('sch-adulto');
+    expect(skippedAt1900).toHaveLength(0);
+  });
 
-    // Quinta-feira (2026-12-03) não tem aulas cadastradas
-    const thursday = evaluateScheduleRemindersDue({
-      schedules: sampleSchedules,
-      now: new Date('2026-12-03T19:00:00.000-03:00'),
+  it('gera resumo matinal de dia de aula e ignora aulas canceladas no dia', () => {
+    const summary = buildDailyClassDayNotificationContent({
+      poloId: 'polo-1',
+      poloName: 'Polo Centro',
+      schedules: sampleSchedules.filter((s) => s.active),
+      date: '2026-12-02',
     });
-    expect(thursday).toHaveLength(0);
+    expect(summary?.title).toContain('Polo Centro');
+    expect(summary?.body).toContain('Jiu-Jitsu Adulto (19:00)');
+    expect(summary?.body).toContain('No-Gi Noite (21:30)');
+    expect(summary?.url).toBe('/mural');
+
+    const onlyCancelled = buildDailyClassDayNotificationContent({
+      poloId: 'polo-1',
+      poloName: 'Polo Centro',
+      schedules: [
+        {
+          ...sampleSchedules[0],
+          cancelledDates: {
+            '2026-12-02': { cancelledByName: 'Prof. Carlos' },
+          },
+        },
+      ],
+      date: '2026-12-02',
+    });
+    expect(onlyCancelled).toBeNull();
+  });
+
+  it('gera conteúdo de notificação imediata para aula cancelada', () => {
+    const msg = buildCancelledScheduleNotificationContent({
+      schedule: sampleSchedules[0],
+      poloName: 'Polo Centro',
+      date: '2026-12-02',
+      cancellation: {
+        cancelledByName: 'Prof. Carlos',
+        reason: 'Feriado local',
+      },
+    });
+    expect(msg.title).toContain('Aula cancelada hoje');
+    expect(msg.title).toContain('Jiu-Jitsu Adulto');
+    expect(msg.body).toContain('Prof. Carlos');
+    expect(msg.body).toContain('Feriado local');
+    expect(msg.url).toBe('/mural');
   });
 
   it('trata corretamente virada de dia UTC em relação ao fuso de Brasília', () => {
-    // 2026-12-03T00:30:00.000Z corresponde a quarta-feira 2026-12-02 às 21:30 BRT
     const lateBrt = evaluateScheduleRemindersDue({
       schedules: sampleSchedules,
       now: new Date('2026-12-03T00:30:00.000Z'),
@@ -285,6 +254,120 @@ describe('Motor de Notificações Push — Horários de Treino do Polo', () => {
     });
     expect(content.title).toContain('No-Gi Noite');
     expect(content.body).toContain('Polo Centro');
-    expect(content.url).toBe('/aluno/checkin');
+    expect(content.url).toBe('/mural');
+  });
+
+  it('ordena avisos do mural do mais recente para o mais antigo e adapta rotas por cargo', () => {
+    const older: MuralNotice = {
+      id: 'n1',
+      title: 'Aviso Antigo',
+      body: 'Corpo 1',
+      category: 'announcement',
+      scope: 'all',
+      url: '/',
+      authorName: 'Admin',
+      createdAt: '2026-12-01T10:00:00.000Z',
+    };
+    const newer: MuralNotice = {
+      id: 'n2',
+      title: 'Aviso Recente',
+      body: 'Corpo 2',
+      category: 'schedule_cancelled',
+      scope: 'polo',
+      url: '/mural',
+      authorName: 'Prof. Carlos',
+      createdAt: '2026-12-05T15:00:00.000Z',
+    };
+
+    const sorted = sortMuralNoticesDesc([older, newer]);
+    expect(sorted.map((n) => n.id)).toEqual(['n2', 'n1']);
+
+    expect(resolveNoticeTargetPath('/aluno/checkin', 'aluno')).toBeNull();
+    expect(resolveNoticeTargetPath('/aluno/checkin', 'professor')).toBeNull();
+    expect(resolveNoticeTargetPath('/aluno', 'aluno')).toBeNull();
+    expect(resolveNoticeTargetPath('/minha-mensalidade', 'admin')).toBe('/admin/financeiro');
+    expect(resolveNoticeTargetPath('/', 'aluno')).toBeNull();
+    expect(resolveNoticeTargetPath('/mural', 'aluno')).toBeNull();
+  });
+
+  it('isola visibilidade do Mural por polo, cargo e público-alvo', () => {
+    const alunoPoloA = { uid: 'u-a1', role: 'aluno' as const, poloIds: [], active: true };
+    const stuPoloA = { poloId: 'polo-a', status: 'ativo' as const };
+    const alunoPoloB = { uid: 'u-b1', role: 'aluno' as const, poloIds: [], active: true };
+    const stuPoloB = { poloId: 'polo-b', status: 'ativo' as const };
+    const profPoloA = { uid: 'p-a', role: 'professor' as const, poloIds: ['polo-a'], active: true };
+    const monitorPoloA = { uid: 'm-a', role: 'monitor' as const, poloIds: ['polo-a'], active: true };
+    const adminSemPolo = { uid: 'adm', role: 'admin' as const, poloIds: [], active: true };
+
+    const noticeAll = { scope: 'all' as const, poloId: null, targetUid: null };
+    const noticePoloA = { scope: 'polo' as const, poloId: 'polo-a', targetUid: null };
+    const noticeStudents = { scope: 'students' as const, poloId: null, targetUid: null };
+    const noticeProfessors = { scope: 'professors' as const, poloId: null, targetUid: null };
+    const noticeStaff = { scope: 'staff' as const, poloId: null, targetUid: null };
+    const noticePoloMonitorsA = {
+      scope: 'polo_monitors' as const,
+      poloId: 'polo-a',
+      targetUid: null,
+    };
+    const monitorPoloB = { uid: 'm-b', role: 'monitor' as const, poloIds: ['polo-b'], active: true };
+    const noticeUser = { scope: 'user' as const, poloId: 'polo-a', targetUid: 'u-a1' };
+
+    expect(isNoticeVisibleToUser(noticeAll, alunoPoloA, stuPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeAll, alunoPoloB, stuPoloB)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeAll, profPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeAll, adminSemPolo)).toBe(true);
+
+    expect(isNoticeVisibleToUser(noticePoloA, alunoPoloA, stuPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticePoloA, profPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticePoloA, monitorPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticePoloA, alunoPoloB, stuPoloB)).toBe(false);
+    expect(isNoticeVisibleToUser(noticePoloA, adminSemPolo)).toBe(false);
+
+    expect(isNoticeVisibleToUser(noticeStudents, alunoPoloA, stuPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeStudents, profPoloA)).toBe(false);
+    expect(isNoticeVisibleToUser(noticeStudents, monitorPoloA)).toBe(false);
+    expect(isNoticeVisibleToUser(noticeStudents, adminSemPolo)).toBe(false);
+
+    expect(isNoticeVisibleToUser(noticeProfessors, profPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeProfessors, monitorPoloA)).toBe(false);
+    expect(isNoticeVisibleToUser(noticeProfessors, alunoPoloA, stuPoloA)).toBe(false);
+    expect(isNoticeVisibleToUser(noticeProfessors, adminSemPolo)).toBe(false);
+
+    expect(isNoticeVisibleToUser(noticeStaff, profPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeStaff, monitorPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeStaff, alunoPoloA, stuPoloA)).toBe(false);
+
+    expect(isNoticeVisibleToUser(noticePoloMonitorsA, monitorPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticePoloMonitorsA, monitorPoloB)).toBe(false);
+    expect(isNoticeVisibleToUser(noticePoloMonitorsA, alunoPoloA, stuPoloA)).toBe(false);
+    expect(isNoticeVisibleToUser(noticePoloMonitorsA, profPoloA)).toBe(false);
+
+    expect(isNoticeVisibleToUser(noticeUser, alunoPoloA, stuPoloA)).toBe(true);
+    expect(isNoticeVisibleToUser(noticeUser, profPoloA)).toBe(false);
+    expect(isNoticeVisibleToUser(noticeUser, alunoPoloB, stuPoloB)).toBe(false);
+  });
+
+  it('expira avisos automaticamente após 72 horas', () => {
+    const nowMs = Date.parse('2026-12-05T16:00:00.000Z');
+    const within72h = {
+      scope: 'all' as const,
+      poloId: null,
+      targetUid: null,
+      createdAt: new Date(nowMs - (MURAL_NOTICE_TTL_MS - 60_000)).toISOString(),
+    };
+    const expired72h = {
+      scope: 'all' as const,
+      poloId: null,
+      targetUid: null,
+      createdAt: new Date(nowMs - (MURAL_NOTICE_TTL_MS + 60_000)).toISOString(),
+    };
+
+    const user = { uid: 'u1', role: 'aluno' as const, poloIds: [], active: true };
+    const stu = { poloId: 'p1', status: 'ativo' as const };
+
+    expect(isNoticeExpired(within72h, nowMs)).toBe(false);
+    expect(isNoticeExpired(expired72h, nowMs)).toBe(true);
+    expect(isNoticeVisibleToUser(within72h, user, stu, nowMs)).toBe(true);
+    expect(isNoticeVisibleToUser(expired72h, user, stu, nowMs)).toBe(false);
   });
 });

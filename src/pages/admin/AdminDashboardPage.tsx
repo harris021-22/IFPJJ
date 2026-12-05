@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  BarChart3,
   Building2,
   CalendarClock,
   CreditCard,
+  LayoutDashboard,
+  Megaphone,
   QrCode,
   ShieldCheck,
   Users,
@@ -19,10 +22,17 @@ import { listAllStudents } from '../../services/students';
 import { isStaffOnlyRole, listUsersByRole } from '../../services/users';
 import type { Payment, Polo, Student, UserProfile } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { HubTabs } from '../../components/ui/HubTabs';
 import { KpiGridSkeleton, CardSkeleton } from '../../components/ui/Skeleton';
 import { StatCard } from '../../components/ui/StatCard';
+import { AdminAnalyticsPage } from './AdminAnalyticsPage';
+
+type DashboardTab = 'resumo' | 'analise';
 
 export function AdminDashboardPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: DashboardTab =
+    searchParams.get('tab') === 'analise' ? 'analise' : 'resumo';
   const [polos, setPolos] = useState<Polo[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [professors, setProfessors] = useState<UserProfile[]>([]);
@@ -90,30 +100,58 @@ export function AdminDashboardPage() {
     [polos, students, payments, currentMonth],
   );
 
+  const handleTabChange = (nextTab: DashboardTab) => {
+    setSearchParams(nextTab === 'resumo' ? {} : { tab: nextTab }, { replace: true });
+  };
+
   return (
     <AppShell
       title="Painel Central da Rede"
-      subtitle={`Visão consolidada • Competência ${formatMonthBR(currentMonth)}`}
+      subtitle={
+        activeTab === 'analise'
+          ? 'Movimentação de entradas, saídas e distribuição atual por faixa'
+          : `Visão consolidada • Competência ${formatMonthBR(currentMonth)}`
+      }
       actions={
-        <div className="flex flex-wrap gap-2">
-          <Link
-            to="/professor/horarios"
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
-          >
-            <CalendarClock className="h-4 w-4 text-[#C81E1E]" />
-            Horários
-          </Link>
-          <Link
-            to="/professor/qrcode"
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
-          >
-            <QrCode className="h-4 w-4" />
-            Presença & QR
-          </Link>
-        </div>
+        activeTab === 'resumo' ? (
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/mural?tab=enviar"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
+            >
+              <Megaphone className="h-4 w-4 text-[#C81E1E]" />
+              Enviar Aviso
+            </Link>
+            <Link
+              to="/admin/polos?tab=horarios"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
+            >
+              <CalendarClock className="h-4 w-4 text-[#C81E1E]" />
+              Horários
+            </Link>
+            <Link
+              to="/professor/qrcode"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+            >
+              <QrCode className="h-4 w-4" />
+              Presença & Check-in
+            </Link>
+          </div>
+        ) : undefined
       }
     >
-      {loading ? (
+      <HubTabs
+        tabs={[
+          { id: 'resumo', label: 'Resumo Geral', icon: LayoutDashboard },
+          { id: 'analise', label: 'Análise & Gráficos', icon: BarChart3 },
+        ]}
+        activeTab={activeTab}
+        onChange={handleTabChange}
+      />
+
+      {activeTab === 'analise' ? (
+        <AdminAnalyticsPage embedded />
+      ) : loading ? (
         <div className="space-y-6">
           <KpiGridSkeleton />
           <CardSkeleton rows={4} />
@@ -130,7 +168,7 @@ export function AdminDashboardPage() {
                 </span>
               </div>
               <Link
-                to="/professor/aprovacoes"
+                to="/admin/alunos?tab=aprovacoes"
                 className="inline-flex items-center gap-1 font-bold text-amber-900 underline"
               >
                 Aprovar alunos <ArrowRight className="h-4 w-4" />

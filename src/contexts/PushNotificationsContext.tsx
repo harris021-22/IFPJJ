@@ -115,13 +115,27 @@ export function PushNotificationsProvider({ children }: { children: ReactNode })
       const data = event.data as
         | {
             type?: string;
-            payload?: { title?: string; body?: string };
+            payload?: { title?: string; body?: string; url?: string; tag?: string };
           }
         | undefined;
       if (data?.type === 'IFPJJ_PUSH_RECEIVED' && data.payload) {
         const title = data.payload.title ?? 'IFPJJ';
         const body = data.payload.body ?? '';
-        showToast(body ? `${title} — ${body}` : title, 'info');
+        const targetUrl =
+          data.payload.url &&
+          data.payload.url !== '/' &&
+          data.payload.url !== '/aluno' &&
+          data.payload.url !== '/aluno/checkin'
+            ? data.payload.url
+            : '/mural?expand=latest';
+        showToast(body ? `${title} — ${body}` : title, 'info', {
+          actionLabel: 'Abrir Mural de Avisos',
+          onClick: () => {
+            window.dispatchEvent(
+              new CustomEvent('ifpjj:navigate', { detail: { to: targetUrl } }),
+            );
+          },
+        });
       }
     };
 

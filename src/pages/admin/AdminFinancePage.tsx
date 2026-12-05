@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Award,
+  BellRing,
   CheckCircle2,
   CreditCard,
   Edit3,
@@ -10,10 +12,9 @@ import {
   RefreshCw,
   Settings,
   ShieldAlert,
-  ShieldCheck,
-  Unlock,
   Users,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import {
   CASH_SETTLEMENT_LABELS,
@@ -24,24 +25,26 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { isPayingRole } from '../../lib/billing';
 import { formatBRL } from '../../lib/currency';
-import { formatDateBR, formatDateTimeBR, formatMonthBR, getCurrentMonthString } from '../../lib/dates';
-import { callCheckMercadoPagoStatus } from '../../lib/firebase';
+import {
+  formatDateBR,
+  formatDateTimeBR,
+  formatMonthBR,
+  getCurrentMonthString,
+} from '../../lib/dates';
 import type {
   BillingSettingsFormValues,
   CashPaymentFormValues,
-  ManualOverrideFormValues,
   PlanFormValues,
-  ScholarshipFormValues,
 } from '../../schemas/billing';
 import type { RecordPaymentValues } from '../../schemas/payment';
 import {
   confirmCashSettlement,
+  confirmPixPaymentByAdmin,
   createPlan,
   DEFAULT_BILLING_SETTINGS,
+  dismissPixReportByAdmin,
   ensureDefaultPlan,
   getBillingSettings,
-  grantTemporaryAccessOverride,
-  initializeExistingMembersBilling,
   listAuditLogs,
   listPlans,
   recordCashPayment,
@@ -52,7 +55,6 @@ import {
 import {
   archiveStaleUnpaidPayments,
   generateMonthlyInvoicesForAllPayers,
-  isMercadoPagoPaidInvoice,
   listPayments,
   recordPayment,
   syncOverduePayments,
@@ -74,9 +76,7 @@ import type {
 import { AppShell } from '../../components/layout/AppShell';
 import {
   CashPaymentModal,
-  ManualOverrideModal,
   PlanFormModal,
-  ScholarshipModal,
 } from '../../components/payments/BillingActionModals';
 import { RecordPaymentModal } from '../../components/payments/PaymentModals';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -84,8 +84,9 @@ import { CardSkeleton, KpiGridSkeleton } from '../../components/ui/Skeleton';
 import { StatCard } from '../../components/ui/StatCard';
 import { PaymentStatusBadge, RoleBadge } from '../../components/ui/StatusBadge';
 import { useToast } from '../../components/ui/Toast';
+import { MySubscriptionPage } from '../billing/MySubscriptionPage';
 
-type AdminFinanceTab = 'cobrancas' | 'planos' | 'repasses' | 'config';
+type AdminFinanceTab = 'cobrancas' | 'planos' | 'bolsistas' | 'config' | 'minha';
 
 interface MemberTarget {
   uid: string | null;
@@ -94,14 +95,37 @@ interface MemberTarget {
   role: PayingRole;
   poloId: string;
   billingExempt: boolean;
-  scholarshipReason?: string | null;
 }
 
 export function AdminFinancePage() {
-  const { userProfile } = useAuth();
+  const { userProfile, isPoloBillingExempt } = useAuth();
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showMySubscriptionTab =
+    userProfile?.role === 'developer' && !isPoloBillingExempt;
 
-  const [tab, setTab] = useState<AdminFinanceTab>('cobrancas');
+  const [tab, setTab] = useState<AdminFinanceTab>(() =>
+    searchParams.get('tab') === 'minha-mensalidade' && showMySubscriptionTab
+      ? 'minha'
+      : 'cobrancas',
+  );
+
+  useEffect(() => {
+    if (searchParams.get('tab') === 'minha-mensalidade' && showMySubscriptionTab) {
+      setTab('minha');
+    } else if (!showMySubscriptionTab && tab === 'minha') {
+      setTab('cobrancas');
+    }
+  }, [searchParams, showMySubscriptionTab, tab]);
+
+  const handleTabSelect = (nextTab: AdminFinanceTab) => {
+    setTab(nextTab);
+    if (nextTab === 'minha') {
+      setSearchParams({ tab: 'minha-mensalidade' }, { replace: true });
+    } else if (searchParams.has('tab')) {
+      setSearchParams({}, { replace: true });
+    }
+  };
   const [referenceMonth, setReferenceMonth] = useState(getCurrentMonthString());
   const [poloFilter, setPoloFilter] = useState('all');
   const [roleFilter, setRoleFilter] = useState('all');
@@ -117,36 +141,19 @@ export function AdminFinancePage() {
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
 
-  // Status Mercado Pago
-  const [mpStatus, setMpStatus] = useState<{
-    checked: boolean;
-    connected: boolean;
-    hasAccessToken: boolean;
-    hasWebhookSecret: boolean;
-    accountEmail?: string | null;
-    accountId?: string | number | null;
-    liveMode?: boolean;
-    error?: string;
-  } | null>(null);
-
   // Modais
   const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<Plan | null>(null);
   const [cashTarget, setCashTarget] = useState<MemberTarget | null>(null);
-  const [scholarshipTarget, setScholarshipTarget] = useState<MemberTarget | null>(null);
-  const [overrideTarget, setOverrideTarget] = useState<MemberTarget | null>(null);
 
-  // Form local das regras globais
+  // Form local da Chave Pix & Vencimento
   const [settingsDraft, setSettingsDraft] = useState<BillingSettingsFormValues>({
-    environment: 'sandbox',
-    gatewayConnected: false,
-    blockCheckInWhenOverdue: false,
     dueDay: 5,
-    graceUntilDay: 15,
-    allowRecurringCard: true,
-    allowMonthlyPix: true,
-    allowProfessorCashAndScholarship: true,
+    pixKey: '',
+    pixRecipientName: '',
+    pixBankName: '',
+    pixInstructions: '',
   });
 
   const loadData = useCallback(async () => {
@@ -170,14 +177,11 @@ export function AdminFinancePage() {
       setPlans(plansList);
       setSettings(cfg);
       setSettingsDraft({
-        environment: cfg.environment,
-        gatewayConnected: cfg.gatewayConnected,
-        blockCheckInWhenOverdue: cfg.blockCheckInWhenOverdue,
-        dueDay: cfg.dueDay,
-        graceUntilDay: cfg.graceUntilDay,
-        allowRecurringCard: cfg.allowRecurringCard,
-        allowMonthlyPix: cfg.allowMonthlyPix,
-        allowProfessorCashAndScholarship: cfg.allowProfessorCashAndScholarship,
+        dueDay: cfg.dueDay || 5,
+        pixKey: cfg.pixKey ?? '',
+        pixRecipientName: cfg.pixRecipientName ?? '',
+        pixBankName: cfg.pixBankName ?? '',
+        pixInstructions: cfg.pixInstructions ?? '',
       });
       setAuditLogs(logs);
     } catch {
@@ -192,6 +196,7 @@ export function AdminFinancePage() {
   }, [loadData]);
 
   const poloMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
+  const poloObjMap = useMemo(() => new Map(polos.map((p) => [p.id, p])), [polos]);
   const defaultPlan = useMemo(
     () => plans.find((p) => p.isDefault) ?? plans[0] ?? null,
     [plans],
@@ -212,14 +217,15 @@ export function AdminFinancePage() {
       const linked = studentByUid.get(u.uid) ?? null;
       if (linked && linked.status !== 'ativo') continue;
       seen.add(u.uid);
+      const poloId = linked?.poloId || u.poloIds[0] || 'matriz';
+      const poloExempt = Boolean(poloObjMap.get(poloId)?.isBillingExempt);
       list.push({
         uid: u.uid,
         studentId: linked?.id ?? null,
         name: linked?.fullName || u.name,
         role: u.role,
-        poloId: linked?.poloId || u.poloIds[0] || 'matriz',
-        billingExempt: Boolean(u.billingExempt || linked?.billingExempt),
-        scholarshipReason: u.scholarshipReason ?? linked?.scholarshipReason ?? null,
+        poloId,
+        billingExempt: Boolean(u.billingExempt || linked?.billingExempt || poloExempt),
       });
     }
 
@@ -229,19 +235,20 @@ export function AdminFinancePage() {
       const key = s.uid || s.id;
       if (seen.has(key) || userUidSet.has(key)) continue;
       seen.add(key);
+      const poloId = s.poloId || 'matriz';
+      const poloExempt = Boolean(poloObjMap.get(poloId)?.isBillingExempt);
       list.push({
         uid: s.uid ?? null,
         studentId: s.id,
         name: s.fullName,
         role: 'aluno',
-        poloId: s.poloId || 'matriz',
-        billingExempt: Boolean(s.billingExempt),
-        scholarshipReason: s.scholarshipReason ?? null,
+        poloId,
+        billingExempt: Boolean(s.billingExempt || poloExempt),
       });
     }
 
     return list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [users, students]);
+  }, [users, students, poloObjMap]);
 
   const memberByKey = useMemo(() => {
     const map = new Map<string, MemberTarget>();
@@ -261,25 +268,30 @@ export function AdminFinancePage() {
     });
   }, [payments, poloFilter, roleFilter, statusFilter]);
 
+  const reportedPixPayments = useMemo(
+    () =>
+      payments.filter(
+        (p) => Boolean(p.pixReportedAt) && p.status !== 'pago',
+      ),
+    [payments],
+  );
+
   const totals = useMemo(() => {
     const paidList = filteredPayments.filter((p) => p.status === 'pago');
     const paidGross = paidList.reduce((a, b) => a + b.amount, 0);
-    const totalFees = paidList.reduce((a, b) => a + (b.mpFeeAmount ?? 0), 0);
-    const paidNet = paidList.reduce(
-      (a, b) => a + (b.netAmount !== null && b.netAmount !== undefined ? b.netAmount : b.amount),
-      0,
-    );
     const pending = filteredPayments
       .filter((p) => p.status === 'pendente')
       .reduce((a, b) => a + b.amount, 0);
     const overdue = filteredPayments
       .filter((p) => p.status === 'atrasado')
       .reduce((a, b) => a + b.amount, 0);
-    const pendingCash = payments
-      .filter((p) => p.cashSettlementStatus === 'pendente_repasse')
-      .reduce((a, b) => a + b.amount, 0);
-    return { paidGross, totalFees, paidNet, pending, overdue, pendingCash };
-  }, [filteredPayments, payments]);
+    return {
+      paidGross,
+      pending,
+      overdue,
+      pixNotificationsCount: reportedPixPayments.length,
+    };
+  }, [filteredPayments, reportedPixPayments.length]);
 
   const pendingSettlements = useMemo(
     () => payments.filter((p) => p.cashSettlementStatus === 'pendente_repasse'),
@@ -321,6 +333,7 @@ export function AdminFinancePage() {
         referenceMonth,
         plans,
         defaultPlan,
+        polos,
         graceUntilDay: settings.graceUntilDay,
       });
       showToast(
@@ -366,10 +379,41 @@ export function AdminFinancePage() {
         paidAtDate: values.paidAtDate,
         actor: userProfile,
       });
-      showToast('Pagamento confirmado e acesso atualizado!', 'success');
+      showToast('Pagamento confirmado e baixa registrada!', 'success');
       await loadData();
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Erro ao confirmar pagamento.', 'error');
+    }
+  };
+
+  const handleConfirmPixNotification = async (payment: Payment) => {
+    if (!userProfile) return;
+    setBusyAction(true);
+    try {
+      await confirmPixPaymentByAdmin({ payment, adminActor: userProfile });
+      showToast(`Baixa Pix de ${payment.studentName} confirmada!`, 'success');
+      await loadData();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao dar baixa no Pix.', 'error');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleDismissPixNotification = async (payment: Payment) => {
+    if (!userProfile) return;
+    if (!window.confirm(`Descartar o aviso de Pix de ${payment.studentName} sem dar baixa?`)) {
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await dismissPixReportByAdmin({ payment, adminActor: userProfile });
+      showToast('Aviso de Pix descartado.', 'info');
+      await loadData();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao descartar aviso.', 'error');
+    } finally {
+      setBusyAction(false);
     }
   };
 
@@ -416,36 +460,19 @@ export function AdminFinancePage() {
         planName: defaultPlan?.name,
         graceUntilDay: settings.graceUntilDay,
       });
-      showToast('Pagamento em dinheiro registrado e check-in liberado!', 'success');
+      showToast('Pagamento em dinheiro registrado!', 'success');
       await loadData();
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao registrar dinheiro.', 'error');
+      showToast(err instanceof Error ? err.message : 'Erro ao registrar pagamento.', 'error');
     }
   };
 
-  const handleGrantScholarship = async (values: ScholarshipFormValues) => {
-    if (!userProfile || !scholarshipTarget) return;
-    try {
-      await toggleMemberScholarship({
-        actor: userProfile,
-        targetUid: scholarshipTarget.uid,
-        targetStudentId: scholarshipTarget.studentId,
-        targetName: scholarshipTarget.name,
-        targetRole: scholarshipTarget.role,
-        targetPoloId: scholarshipTarget.poloId,
-        grant: true,
-        reason: values.reason,
-      });
-      showToast(`${scholarshipTarget.name} marcado como Bolsista!`, 'success');
-      await loadData();
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao conceder bolsa.', 'error');
-    }
-  };
-
-  const handleRevokeScholarship = async (target: MemberTarget) => {
+  const handleToggleScholarship = async (target: MemberTarget, grant: boolean) => {
     if (!userProfile) return;
-    if (!window.confirm(`Remover isenção de bolsista de ${target.name}?`)) return;
+    const message = grant
+      ? `Conceder bolsa (isenção de mensalidade) para ${target.name}?`
+      : `Remover bolsa de ${target.name}?`;
+    if (!window.confirm(message)) return;
     try {
       await toggleMemberScholarship({
         actor: userProfile,
@@ -454,31 +481,15 @@ export function AdminFinancePage() {
         targetName: target.name,
         targetRole: target.role,
         targetPoloId: target.poloId,
-        grant: false,
+        grant,
       });
-      showToast(`Isenção de ${target.name} removida.`, 'info');
+      showToast(
+        grant ? `${target.name} marcado como Bolsista!` : `Bolsa de ${target.name} revogada.`,
+        grant ? 'success' : 'info',
+      );
       await loadData();
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao remover bolsa.', 'error');
-    }
-  };
-
-  const handleGrantOverride = async (values: ManualOverrideFormValues) => {
-    if (!userProfile || !overrideTarget) return;
-    try {
-      await grantTemporaryAccessOverride({
-        actor: userProfile,
-        targetUid: overrideTarget.uid,
-        targetStudentId: overrideTarget.studentId,
-        targetName: overrideTarget.name,
-        targetPoloId: overrideTarget.poloId,
-        days: values.days,
-        reason: values.reason,
-      });
-      showToast(`Acesso temporário liberado por ${values.days} dia(s)!`, 'success');
-      await loadData();
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao liberar acesso.', 'error');
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar bolsa.', 'error');
     }
   };
 
@@ -498,7 +509,7 @@ export function AdminFinancePage() {
     setBusyAction(true);
     try {
       await saveBillingSettings(settingsDraft, userProfile, defaultPlan?.id ?? null);
-      showToast('Regras financeiras atualizadas!', 'success');
+      showToast('Chave Pix e configurações salvas!', 'success');
       await loadData();
     } catch {
       showToast('Erro ao salvar configurações.', 'error');
@@ -507,80 +518,57 @@ export function AdminFinancePage() {
     }
   };
 
-  const handleInitializeMembers = async () => {
-    if (!userProfile || !defaultPlan) return;
-    setBusyAction(true);
-    try {
-      const { updatedCount } = await initializeExistingMembersBilling({
-        users,
-        students,
-        defaultPlan,
-        graceUntilDay: settingsDraft.graceUntilDay,
-        actor: userProfile,
-      });
-      showToast(`${updatedCount} registros inicializados com vencimento dia 5 / acesso até dia 15.`, 'success');
-      await loadData();
-    } catch {
-      showToast('Erro ao inicializar ciclos dos membros.', 'error');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleCheckMp = async () => {
-    setBusyAction(true);
-    try {
-      const status = await callCheckMercadoPagoStatus();
-      setMpStatus({ checked: true, ...status });
-      if (status.connected) {
-        showToast('Conexão com Mercado Pago validada!', 'success');
-      } else {
-        showToast(status.error || 'Mercado Pago ainda não conectado.', 'info');
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
   return (
     <AppShell
       title="Financeiro Global — Centralizado no Admin"
-      subtitle={`Todos os polos e cargos pagantes • Competência ${formatMonthBR(referenceMonth)}`}
+      subtitle={`Somente o Administrador dá baixa • Competência ${formatMonthBR(referenceMonth)}`}
       actions={
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={() => void handleSyncOverdue()}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <RefreshCw className="h-4 w-4" />
-            Atualizar Atrasos
-          </button>
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={() => void handleGenerateAll()}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C] disabled:opacity-60"
-          >
-            <Plus className="h-4 w-4" />
-            Gerar Mensalidades ({defaultPlan ? formatBRL(defaultPlan.amount) : 'Plano'})
-          </button>
-        </div>
+        tab !== 'minha' ? (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleSyncOverdue()}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Atualizar Atrasos
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleGenerateAll()}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C] disabled:opacity-60"
+            >
+              <Plus className="h-4 w-4" />
+              Gerar Mensalidades ({defaultPlan ? formatBRL(defaultPlan.amount) : 'Plano'})
+            </button>
+          </div>
+        ) : undefined
       }
     >
       {/* Abas */}
       <div className="mb-5 flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
         {(
           [
-            { id: 'cobrancas', label: 'Cobranças (Todos Cargos)', icon: CreditCard },
+            {
+              id: 'cobrancas',
+              label:
+                reportedPixPayments.length > 0
+                  ? `Cobranças & Pix (${reportedPixPayments.length})`
+                  : 'Cobranças',
+              icon: CreditCard,
+            },
             { id: 'planos', label: `Planos (${plans.length})`, icon: Wallet },
             {
-              id: 'repasses',
-              label: `Repasses & Bolsistas (${pendingSettlements.length})`,
+              id: 'bolsistas',
+              label: `Bolsistas (${scholarshipMembers.length})`,
               icon: Award,
             },
-            { id: 'config', label: 'Mercado Pago & Regras', icon: Settings },
+            { id: 'config', label: 'Chave Pix & Regras', icon: Settings },
+            ...(showMySubscriptionTab
+              ? [{ id: 'minha' as const, label: 'Minha Mensalidade', icon: Wallet }]
+              : []),
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -589,7 +577,7 @@ export function AdminFinancePage() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => handleTabSelect(item.id)}
               className={`inline-flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors sm:text-sm ${
                 active
                   ? 'bg-[#0F172A] text-white'
@@ -603,13 +591,80 @@ export function AdminFinancePage() {
         })}
       </div>
 
-      {loading ? (
+      {tab === 'minha' && showMySubscriptionTab ? (
+        <MySubscriptionPage embedded />
+      ) : loading ? (
         <div className="space-y-5">
           <KpiGridSkeleton count={4} />
           <CardSkeleton rows={4} />
         </div>
       ) : tab === 'cobrancas' ? (
         <div className="space-y-6">
+          {/* Notificações de Pagamento Pix informadas pelos alunos/membros */}
+          {reportedPixPayments.length > 0 ? (
+            <section className="rounded-2xl border border-blue-300 bg-blue-50/70 p-5 shadow-2xs">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
+                    <BellRing className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-blue-950">
+                      Pagamentos Pix Informados ({reportedPixPayments.length})
+                    </h2>
+                    <p className="text-xs text-blue-900">
+                      Confira o valor na sua conta e clique em &ldquo;Confirmar Baixa Pix&rdquo;.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {reportedPixPayments.map((pay) => (
+                  <div
+                    key={pay.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-white px-4 py-3 text-sm"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-slate-900">{pay.studentName}</p>
+                        <RoleBadge role={pay.payerRole ?? 'aluno'} />
+                        <span className="tabular-nums font-extrabold text-emerald-700">
+                          {formatBRL(pay.amount)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        Polo: {pay.poloId === 'matriz' ? 'Matriz' : poloMap.get(pay.poloId) ?? pay.poloId}{' '}
+                        • Avisado em {formatDateTimeBR(pay.pixReportedAt)}
+                        {pay.pixReportNote ? ` • Obs.: "${pay.pixReportNote}"` : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleDismissPixNotification(pay)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5 text-slate-500" />
+                        Dispensar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleConfirmPixNotification(pay)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Confirmar Baixa Pix
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           {/* Filtros */}
           <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4">
             <input
@@ -623,13 +678,15 @@ export function AdminFinancePage() {
               onChange={(e) => setPoloFilter(e.target.value)}
               className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
             >
-              <option value="all">Todos os Polos</option>
+              <option value="all">Todos os Polos com Mensalidade</option>
               <option value="matriz">Matriz / Sem Polo</option>
-              {polos.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              {polos
+                .filter((p) => !p.isBillingExempt)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
             </select>
             <select
               value={roleFilter}
@@ -659,13 +716,9 @@ export function AdminFinancePage() {
           {/* KPIs */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard
-              label="Total Recebido (Bruto)"
+              label="Total Recebido"
               value={formatBRL(totals.paidGross)}
-              hint={
-                totals.totalFees > 0
-                  ? `Líquido: ${formatBRL(totals.paidNet)} (Taxas: ${formatBRL(totals.totalFees)})`
-                  : 'Centralizado no Admin'
-              }
+              hint="Baixas confirmadas pelo Admin"
               icon={CheckCircle2}
               tone="emerald"
             />
@@ -682,10 +735,10 @@ export function AdminFinancePage() {
               tone="crimson"
             />
             <StatCard
-              label="Dinheiro Pendente Repasse"
-              value={formatBRL(totals.pendingCash)}
-              hint={`${pendingSettlements.length} recebimento(s) com professores`}
-              icon={Wallet}
+              label="Avisos de Pix Aguardando"
+              value={String(totals.pixNotificationsCount)}
+              hint="Pagamentos informados pelos alunos"
+              icon={BellRing}
             />
           </div>
 
@@ -720,7 +773,6 @@ export function AdminFinancePage() {
                           poloId: pay.poloId,
                           billingExempt: false,
                         };
-                      const isMpPaid = isMercadoPagoPaidInvoice(pay);
                       return (
                         <tr key={pay.id} className="hover:bg-slate-50/70">
                           <td className="px-5 py-3.5">
@@ -742,11 +794,6 @@ export function AdminFinancePage() {
                           </td>
                           <td className="tabular-nums px-4 py-3.5 text-right">
                             <p className="font-bold text-slate-900">{formatBRL(pay.amount)}</p>
-                            {pay.netAmount !== null && pay.netAmount !== undefined ? (
-                              <p className="text-[11px] text-emerald-700">
-                                Líq: {formatBRL(pay.netAmount)}
-                              </p>
-                            ) : null}
                           </td>
                           <td className="px-4 py-3.5">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -756,9 +803,9 @@ export function AdminFinancePage() {
                                   ({PAYMENT_METHOD_LABELS[pay.method]})
                                 </span>
                               ) : null}
-                              {pay.cashSettlementStatus === 'pendente_repasse' ? (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                  Repasse pendente
+                              {pay.pixReportedAt && pay.status !== 'pago' ? (
+                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-900">
+                                  Pix informado
                                 </span>
                               ) : null}
                             </div>
@@ -766,27 +813,13 @@ export function AdminFinancePage() {
                           <td className="px-5 py-3.5 text-right">
                             <div className="flex flex-wrap justify-end gap-1.5">
                               {pay.status !== 'pago' ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedPayment(pay)}
-                                    className="min-h-8 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
-                                  >
-                                    Dar Baixa
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setOverrideTarget(target)}
-                                    title="Liberar check-in temporariamente"
-                                    className="min-h-8 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                                  >
-                                    Liberar
-                                  </button>
-                                </>
-                              ) : isMpPaid ? (
-                                <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-                                  Confirmado MP
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPayment(pay)}
+                                  className="min-h-8 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+                                >
+                                  Dar Baixa
+                                </button>
                               ) : (
                                 <button
                                   type="button"
@@ -796,15 +829,23 @@ export function AdminFinancePage() {
                                   Reabrir
                                 </button>
                               )}
-                              {!target.billingExempt ? (
+                              {target.billingExempt ? (
                                 <button
                                   type="button"
-                                  onClick={() => setScholarshipTarget(target)}
+                                  onClick={() => void handleToggleScholarship(target, false)}
+                                  className="min-h-8 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                                >
+                                  Revogar Bolsa
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleScholarship(target, true)}
                                   className="min-h-8 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                                 >
-                                  Bolsista
+                                  Dar Bolsa
                                 </button>
-                              ) : null}
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -816,7 +857,7 @@ export function AdminFinancePage() {
             </div>
           )}
 
-          {/* Membros ativos sem fatura no mês (ex.: entrada após dia 16 ou antes de gerar mês) */}
+          {/* Membros ativos sem fatura no mês */}
           {membersWithoutInvoiceThisMonth.length > 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
               <div className="mb-3 flex items-center gap-2">
@@ -847,21 +888,14 @@ export function AdminFinancePage() {
                         onClick={() => setCashTarget(m)}
                         className="rounded-lg bg-emerald-600 px-2.5 py-1.5 font-bold text-white hover:bg-emerald-700"
                       >
-                        Dinheiro
+                        Dar Baixa
                       </button>
                       <button
                         type="button"
-                        onClick={() => setScholarshipTarget(m)}
+                        onClick={() => void handleToggleScholarship(m, true)}
                         className="rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 font-semibold text-blue-700 hover:bg-blue-50"
                       >
-                        Bolsista
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOverrideTarget(m)}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
-                      >
-                        Liberar
+                        Dar Bolsa
                       </button>
                     </div>
                   </div>
@@ -877,7 +911,7 @@ export function AdminFinancePage() {
               <h2 className="text-base font-bold text-slate-900">Catálogo de Planos IFPJJ</h2>
               <p className="text-xs text-slate-500">
                 Administrador e Desenvolvedor podem ajustar o valor do plano padrão ou criar novos
-                planos (Kids, Trimestral, Anual, por polo, etc.).
+                planos.
               </p>
             </div>
             <button
@@ -958,30 +992,68 @@ export function AdminFinancePage() {
             ))}
           </div>
         </div>
-      ) : tab === 'repasses' ? (
+      ) : tab === 'bolsistas' ? (
         <div className="space-y-6">
-          {/* Fila de repasses em dinheiro */}
+          {/* Bolsistas */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Dinheiro Recebido pelos Professores (Aguardando Repasse)
+                  Membros Bolsistas / Isentos ({scholarshipMembers.length})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Quando o professor dá baixa em dinheiro no polo, o aluno é liberado na hora e o
-                  valor fica aqui até você confirmar o recebimento.
+                  Não recebem cobrança mensal. Apenas Administrador ou Desenvolvedor concede ou
+                  revoga a bolsa.
                 </p>
               </div>
-              <span className="tabular-nums rounded-lg bg-amber-50 px-3 py-1 text-sm font-extrabold text-amber-800">
-                {formatBRL(totals.pendingCash)}
-              </span>
             </div>
 
-            {pendingSettlements.length === 0 ? (
+            {scholarshipMembers.length === 0 ? (
               <p className="py-6 text-center text-sm text-slate-500">
-                Nenhum repasse em dinheiro pendente neste mês.
+                Nenhum membro marcado como bolsista no momento.
               </p>
             ) : (
+              <div className="space-y-2.5">
+                {scholarshipMembers.map((m) => (
+                  <div
+                    key={m.uid || m.studentId || m.name}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/40 px-4 py-3 text-sm"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="font-bold text-slate-900">{m.name}</p>
+                        <RoleBadge role={m.role} />
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        Polo: {m.poloId === 'matriz' ? 'Matriz' : poloMap.get(m.poloId) ?? m.poloId}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleScholarship(m, false)}
+                      className="min-h-9 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
+                    >
+                      Revogar Bolsa
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Repasses legados caso ainda existam em aberto */}
+          {pendingSettlements.length > 0 ? (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Repasses Anteriores Pendentes ({pendingSettlements.length})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Recebimentos anteriores lançados antes da centralização exclusiva no Admin.
+                  </p>
+                </div>
+              </div>
               <div className="space-y-2.5">
                 {pendingSettlements.map((pay) => (
                   <div
@@ -1012,121 +1084,74 @@ export function AdminFinancePage() {
                   </div>
                 ))}
               </div>
-            )}
-          </section>
-
-          {/* Bolsistas */}
+            </section>
+          ) : null}
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {/* Configuração da Chave Pix e Vencimento */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-800">
+                <KeyRound className="h-5 w-5" />
+              </div>
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Membros Bolsistas / Isentos ({scholarshipMembers.length})
+                  Chave Pix e Vencimento das Mensalidades
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Possuem check-in liberado sem cobrança mensal.
+                  Os alunos copiam esta chave Pix no aplicativo, realizam o pagamento e enviam a
+                  notificação para você confirmar a baixa aqui no painel.
                 </p>
               </div>
             </div>
 
-            {scholarshipMembers.length === 0 ? (
-              <p className="py-6 text-center text-sm text-slate-500">
-                Nenhum membro marcado como bolsista no momento.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {scholarshipMembers.map((m) => (
-                  <div
-                    key={m.uid || m.studentId || m.name}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/40 px-4 py-3 text-sm"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <p className="font-bold text-slate-900">{m.name}</p>
-                        <RoleBadge role={m.role} />
-                      </div>
-                      <p className="text-xs text-slate-600">
-                        Polo: {m.poloId === 'matriz' ? 'Matriz' : poloMap.get(m.poloId) ?? m.poloId}
-                        {m.scholarshipReason ? ` • Motivo: ${m.scholarshipReason}` : ''}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleRevokeScholarship(m)}
-                      className="min-h-9 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
-                    >
-                      Revogar Bolsa
-                    </button>
-                  </div>
-                ))}
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Chave Pix (CPF, CNPJ, E-mail, Telefone ou Aleatória)
+                </label>
+                <input
+                  type="text"
+                  value={settingsDraft.pixKey}
+                  onChange={(e) =>
+                    setSettingsDraft((prev) => ({ ...prev, pixKey: e.target.value }))
+                  }
+                  placeholder="Ex: 00.000.000/0001-00 ou financeiro@ifpjj.com.br"
+                  className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-semibold text-slate-900"
+                />
               </div>
-            )}
-          </section>
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {/* Status Mercado Pago */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-800">
-                  <KeyRound className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Integração Mercado Pago (Conta Central do Admin)
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    As chaves secretas (<code>MP_ACCESS_TOKEN</code> e{' '}
-                    <code>MP_WEBHOOK_SECRET</code>) ficam protegidas no Firebase Secret Manager,
-                    nunca no navegador.
-                  </p>
-                </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Nome do Favorecido / Titular
+                </label>
+                <input
+                  type="text"
+                  value={settingsDraft.pixRecipientName}
+                  onChange={(e) =>
+                    setSettingsDraft((prev) => ({ ...prev, pixRecipientName: e.target.value }))
+                  }
+                  placeholder="Ex: Instituto Fernando Pires Jiu-Jitsu"
+                  className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
+                />
               </div>
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => void handleCheckMp()}
-                className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Testar Conexão Backend
-              </button>
-            </div>
 
-            {mpStatus ? (
-              <div
-                className={`mt-4 rounded-xl border p-3.5 text-xs ${
-                  mpStatus.connected
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                    : 'border-amber-200 bg-amber-50 text-amber-950'
-                }`}
-              >
-                {mpStatus.connected ? (
-                  <p>
-                    <strong>Conectado!</strong> Conta MP: {mpStatus.accountEmail || mpStatus.accountId}{' '}
-                    • Webhook Secret: {mpStatus.hasWebhookSecret ? 'OK' : 'Pendente'} • Modo:{' '}
-                    {mpStatus.liveMode ? 'Produção' : 'Sandbox (Teste)'}
-                  </p>
-                ) : (
-                  <p>
-                    <strong>Aguardando ativação:</strong> {mpStatus.error}
-                  </p>
-                )}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Banco / Instituição (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={settingsDraft.pixBankName}
+                  onChange={(e) =>
+                    setSettingsDraft((prev) => ({ ...prev, pixBankName: e.target.value }))
+                  }
+                  placeholder="Ex: Nubank, Mercado Pago, Banco do Brasil"
+                  className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
+                />
               </div>
-            ) : null}
-          </section>
 
-          {/* Regras Globais */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <h2 className="text-base font-bold text-slate-900">
-              Regras de Cobrança & Bloqueio de Check-in
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Configure o calendário e ligue o bloqueio automático apenas depois de inicializar os
-              membros ativos.
-            </p>
-
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Dia do Vencimento
@@ -1142,102 +1167,31 @@ export function AdminFinancePage() {
                   className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900"
                 />
               </div>
+
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Treina Até o Dia (Carência)
+                  Instruções adicionais aos alunos (opcional)
                 </label>
                 <input
-                  type="number"
-                  min={1}
-                  max={28}
-                  value={settingsDraft.graceUntilDay}
+                  type="text"
+                  value={settingsDraft.pixInstructions}
                   onChange={(e) =>
-                    setSettingsDraft((prev) => ({
-                      ...prev,
-                      graceUntilDay: Number(e.target.value) || 15,
-                    }))
+                    setSettingsDraft((prev) => ({ ...prev, pixInstructions: e.target.value }))
                   }
-                  className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-bold text-slate-900"
+                  placeholder="Ex: Coloque o nome completo na descrição do Pix."
+                  className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Ambiente</label>
-                <select
-                  value={settingsDraft.environment}
-                  onChange={(e) =>
-                    setSettingsDraft((prev) => ({
-                      ...prev,
-                      environment: e.target.value === 'production' ? 'production' : 'sandbox',
-                    }))
-                  }
-                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
-                >
-                  <option value="sandbox">Sandbox (Testes)</option>
-                  <option value="production">Produção (Real)</option>
-                </select>
-              </div>
             </div>
 
-            <div className="mt-4 space-y-2.5">
-              {(
-                [
-                  {
-                    key: 'blockCheckInWhenOverdue',
-                    label:
-                      'Bloquear check-in automaticamente após o dia 15 (para alunos, monitores, professores e dev)',
-                  },
-                  {
-                    key: 'gatewayConnected',
-                    label: 'Marcar Gateway Mercado Pago como conectado no app',
-                  },
-                  {
-                    key: 'allowRecurringCard',
-                    label: 'Permitir assinatura automática no Cartão de Crédito',
-                  },
-                  {
-                    key: 'allowMonthlyPix',
-                    label: 'Permitir pagamento mensal via Pix instantâneo',
-                  },
-                  {
-                    key: 'allowProfessorCashAndScholarship',
-                    label: 'Permitir que Professores deem baixa em dinheiro e marquem bolsistas no polo',
-                  },
-                ] as const
-              ).map((item) => (
-                <label
-                  key={item.key}
-                  className="flex items-center gap-2.5 text-xs font-semibold text-slate-800 sm:text-sm"
-                >
-                  <input
-                    type="checkbox"
-                    checked={settingsDraft[item.key]}
-                    onChange={(e) =>
-                      setSettingsDraft((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                    }
-                    className="h-4 w-4 rounded"
-                  />
-                  {item.label}
-                </label>
-              ))}
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => void handleInitializeMembers()}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
-              >
-                <Unlock className="h-4 w-4 text-emerald-600" />
-                Inicializar Ciclos dos Membros Ativos
-              </button>
+            <div className="mt-5 flex justify-end border-t border-slate-100 pt-4">
               <button
                 type="button"
                 disabled={busyAction}
                 onClick={() => void handleSaveSettings()}
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
               >
-                Salvar Regras Financeiras
+                Salvar Chave Pix e Regras
               </button>
             </div>
           </section>
@@ -1267,9 +1221,6 @@ export function AdminFinancePage() {
                         por <strong>{log.actorName}</strong> ({ROLE_LABELS[log.actorRole]})
                         {log.targetName ? ` → ${log.targetName}` : ''}
                       </span>
-                      {log.reason ? (
-                        <p className="text-[11px] text-slate-500">Motivo: {log.reason}</p>
-                      ) : null}
                     </div>
                     <span className="tabular-nums text-[11px] text-slate-500">
                       {formatDateTimeBR(log.createdAt)}
@@ -1301,24 +1252,13 @@ export function AdminFinancePage() {
         open={Boolean(cashTarget)}
         onClose={() => setCashTarget(null)}
         memberName={cashTarget?.name ?? ''}
-        defaultAmount={defaultPlan?.amount ?? 180}
+        defaultAmount={
+          poloObjMap.get(cashTarget?.poloId ?? '')?.monthlyFee ||
+          defaultPlan?.amount ||
+          180
+        }
         defaultMonth={referenceMonth}
-        isProfessorActor={false}
         onConfirm={handleConfirmCash}
-      />
-
-      <ScholarshipModal
-        open={Boolean(scholarshipTarget)}
-        onClose={() => setScholarshipTarget(null)}
-        memberName={scholarshipTarget?.name ?? ''}
-        onConfirm={handleGrantScholarship}
-      />
-
-      <ManualOverrideModal
-        open={Boolean(overrideTarget)}
-        onClose={() => setOverrideTarget(null)}
-        memberName={overrideTarget?.name ?? ''}
-        onConfirm={handleGrantOverride}
       />
     </AppShell>
   );

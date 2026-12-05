@@ -28,6 +28,7 @@ interface AuthContextValue {
   user: User | null;
   userProfile: UserProfile | null;
   studentProfile: Student | null;
+  isPoloBillingExempt: boolean;
   loading: boolean;
   isConfigured: boolean;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -45,6 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [studentProfile, setStudentProfile] = useState<Student | null>(null);
+  const [isPoloBillingExempt, setIsPoloBillingExempt] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
 
   const loadStudentForUser = useCallback(async (uid: string, email: string | null) => {
@@ -55,6 +57,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentProfile(null);
     }
   }, []);
+
+  const userPoloIdsKey = (userProfile?.poloIds ?? []).filter(Boolean).join('|');
+  const studentPoloIdKey = studentProfile?.poloId ?? '';
+  const currentRole = userProfile?.role ?? null;
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !db || !userProfile) {
+      setIsPoloBillingExempt(false);
+      return;
+    }
+
+    const poloIdsToWatch =
+      currentRole === 'aluno'
+        ? studentPoloIdKey
+          ? [studentPoloIdKey]
+          : []
+        : Array.from(
+            new Set([
+              ...(userProfile.poloIds ?? []).filter(Boolean),
+              ...(studentPoloIdKey ? [studentPoloIdKey] : []),
+            ]),
+          );
+
+    if (poloIdsToWatch.length === 0) {
+      setIsPoloBillingExempt(false);
+      return;
+    }
+
+    const exemptStateMap = new Map<string, boolean | null>();
+    poloIdsToWatch.forEach((id) => exemptStateMap.set(id, null));
+
+    const recompute = () => {
+      const states = poloIdsToWatch.map((id) => exemptStateMap.get(id));
+      if (states.some((s) => s === null || s === undefined)) return;
+      setIsPoloBillingExempt(states.every((s) => s === true));
+    };
+
+    const unsubs = poloIdsToWatch.map((poloId) =>
+      onSnapshot(
+        doc(db!, 'polos', poloId),
+        (snap) => {
+          exemptStateMap.set(
+            poloId,
+            snap.exists() ? Boolean(snap.data().isBillingExempt ?? false) : false,
+          );
+          recompute();
+        },
+        () => {
+          exemptStateMap.set(poloId, false);
+          recompute();
+        },
+      ),
+    );
+
+    return () => {
+      unsubs.forEach((unsub) => unsub());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userProfile?.uid, currentRole, userPoloIdsKey, studentPoloIdKey]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth || !db) {
@@ -91,17 +152,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(true);
 
       try {
-        // Garante criação do documento users/{uid} caso seja primeiro login Google ou e-mail novo
-        await ensureStudentUserProfile({
-          uid: firebaseUser.uid,
-          name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Usuário IFPJJ',
-          email: firebaseUser.email || '',
-        });
+        const userRef = doc(db!, 'users', firebaseUser.uid);
+        const existingUserSnap = await getDoc(userRef);
+        let sawUserDoc = existingUserSnap.exists();
+
+        if (!sawUserDoc) {
+          // Antes de criar um novo perfil em users/{uid}, confirma no servidor Auth que a conta
+          // ainda existe e não foi recém-excluída em outro dispositivo/painel.
+          try {
+            await firebaseUser.reload();
+            await firebaseUser.getIdToken(true);
+          } catch (reloadErr: unknown) {
+            const code = (reloadErr as { code?: string })?.code ?? '';
+            if (code !== 'auth/network-request-failed') {
+              await signOut(auth!).catch(() => {});
+              if (currentSeq === authSessionSeq) {
+                setUser(null);
+                setUserProfile(null);
+                setStudentProfile(null);
+                setLoading(false);
+              }
+              return;
+            }
+            if (currentSeq === authSessionSeq) {
+              setLoading(false);
+            }
+            return;
+          }
+
+          await ensureStudentUserProfile({
+            uid: firebaseUser.uid,
+            name:
+              firebaseUser.displayName ||
+              firebaseUser.email?.split('@')[0] ||
+              'Usuário IFPJJ',
+            email: firebaseUser.email || '',
+          });
+          sawUserDoc = true;
+        }
 
         if (currentSeq !== authSessionSeq) return;
 
         unsubUserDoc = onSnapshot(
-          doc(db!, 'users', firebaseUser.uid),
+          userRef,
           async (snap) => {
             if (currentSeq !== authSessionSeq) return;
 
@@ -109,8 +202,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               setUserProfile(null);
               setStudentProfile(null);
               setLoading(false);
+              if (sawUserDoc) {
+                await signOut(auth!).catch(() => {});
+              } else {
+                void firebaseUser.reload().catch(() => {
+                  void signOut(auth!).catch(() => {});
+                });
+              }
               return;
             }
+
+            sawUserDoc = true;
 
             const profile = mapUserProfile(snap.id, snap.data());
             setUserProfile(profile);
@@ -250,6 +352,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       userProfile,
       studentProfile,
+      isPoloBillingExempt,
       loading,
       isConfigured: isFirebaseConfigured,
       signInWithEmail,
@@ -264,6 +367,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       userProfile,
       studentProfile,
+      isPoloBillingExempt,
       loading,
       signInWithEmail,
       signUpStudentWithEmail,

@@ -1,10 +1,7 @@
 import {
   BILLING_DUE_DAY,
-  BILLING_GRACE_UNTIL_DAY,
-  evaluateMemberCheckInAccess,
   getBrasiliaDateParts,
 } from './billing';
-import { toDateSafe } from './dates';
 import type {
   Attendance,
   AttendanceMethod,
@@ -299,28 +296,17 @@ export function getManualAttendanceBillingWarning(params: {
     };
   }
 
-  const accessEval = evaluateMemberCheckInAccess({
-    studentProfile: student,
-    billingSettings: billingSettings ?? null,
-    now,
-  });
-
   const { day } = getBrasiliaDateParts(now);
   const dueDay = student.dueDay || billingSettings?.dueDay || BILLING_DUE_DAY;
   const pastDueDayUnpaid = student.paymentStatus !== 'pago' && day > dueDay;
 
-  if (
-    student.paymentStatus === 'atrasado' ||
-    !accessEval.allowed ||
-    accessEval.inGracePeriod ||
-    pastDueDayUnpaid
-  ) {
+  if (student.paymentStatus === 'atrasado' || pastDueDayUnpaid) {
     return {
       hasWarning: true,
       isOverdue: true,
       title: 'Mensalidade em atraso',
       message:
-        'Este aluno consta com a mensalidade em atraso. A presença manual ainda pode ser registrada caso o treino tenha sido autorizado.',
+        'Este aluno consta com a mensalidade em atraso. A presença manual pode ser registrada normalmente.',
     };
   }
 
@@ -364,7 +350,7 @@ export function getStudentFinancialDotInfo(params: {
   billingSettings?: BillingSettings | null;
   now?: Date;
 }): StudentFinancialDotInfo {
-  const { student, billingSettings, now = new Date() } = params;
+  const { student } = params;
 
   if (student.status === 'inativo') {
     return {
@@ -396,21 +382,6 @@ export function getStudentFinancialDotInfo(params: {
   }
 
   if (student.paymentStatus === 'pago') {
-    const accessValidUntil = toDateSafe(student.accessValidUntil ?? null);
-    if (
-      billingSettings?.blockCheckInWhenOverdue &&
-      accessValidUntil &&
-      now > accessValidUntil
-    ) {
-      const overrideUntil = toDateSafe(student.manualAccessOverrideUntil ?? null);
-      if (!overrideUntil || now > overrideUntil) {
-        return {
-          tone: 'red',
-          label: 'Bloqueado',
-          dotClassName: 'bg-red-600 ring-2 ring-red-100',
-        };
-      }
-    }
     return {
       tone: 'green',
       label: 'Pago / Em dia',
@@ -418,33 +389,17 @@ export function getStudentFinancialDotInfo(params: {
     };
   }
 
-  const accessEval = evaluateMemberCheckInAccess({
-    studentProfile: student as Student,
-    billingSettings: billingSettings ?? null,
-    now,
-  });
-  const overrideUntil = toDateSafe(student.manualAccessOverrideUntil ?? null);
-  const accessValidUntil = toDateSafe(student.accessValidUntil ?? null);
-  const { day } = getBrasiliaDateParts(now);
-  const graceDay = billingSettings?.graceUntilDay ?? BILLING_GRACE_UNTIL_DAY;
-  const hasActiveOverride = Boolean(overrideUntil && now <= overrideUntil);
-
-  const isBlocked =
-    !hasActiveOverride &&
-    (!accessEval.allowed ||
-      (accessValidUntil ? now > accessValidUntil : day > graceDay));
-
-  if (isBlocked) {
+  if (student.paymentStatus === 'atrasado') {
     return {
       tone: 'red',
-      label: 'Bloqueado',
+      label: 'Em atraso',
       dotClassName: 'bg-red-600 ring-2 ring-red-100',
     };
   }
 
   return {
     tone: 'yellow',
-    label: 'Em atraso / Pendente',
+    label: 'Pendente',
     dotClassName: 'bg-amber-400 ring-2 ring-amber-100',
   };
 }

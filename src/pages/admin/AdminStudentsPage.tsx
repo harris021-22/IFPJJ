@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Plus, Search, Users } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { AlertTriangle, Plus, Search, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import { BELT_OPTIONS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
@@ -31,14 +32,23 @@ import { StudentDetailModal } from '../../components/students/StudentDetailModal
 import { StudentFormModal } from '../../components/students/StudentFormModal';
 import { BeltBadge } from '../../components/ui/BeltBadge';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { HubTabs } from '../../components/ui/HubTabs';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { PaymentStatusBadge, StudentStatusBadge } from '../../components/ui/StatusBadge';
 import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
+import { ProfessorApprovalsPage } from '../professor/ProfessorApprovalsPage';
+import { AdminProfessorsPage } from './AdminProfessorsPage';
+
+type StudentsHubTab = 'alunos' | 'aprovacoes' | 'equipe';
 
 export function AdminStudentsPage() {
   const { userProfile } = useAuth();
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab: StudentsHubTab =
+    rawTab === 'aprovacoes' ? 'aprovacoes' : rawTab === 'equipe' ? 'equipe' : 'alunos';
 
   const [students, setStudents] = useState<Student[]>([]);
   const [polos, setPolos] = useState<Polo[]>([]);
@@ -148,9 +158,23 @@ export function AdminStudentsPage() {
   const today = getTodayDateString();
 
   const poloMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
+  const poloObjMap = useMemo(() => new Map(polos.map((p) => [p.id, p])), [polos]);
   const profMap = useMemo(() => new Map(professors.map((p) => [p.uid, p.name])), [professors]);
 
   const hasValidPolo = (s: Student) => Boolean(s.poloId && poloMap.has(s.poloId));
+  const isStudentPoloExempt = (s: Student) =>
+    Boolean(s.poloId && poloObjMap.get(s.poloId)?.isBillingExempt);
+  const selectedFilterPoloExempt = Boolean(
+    poloFilter !== 'all' &&
+      poloFilter !== 'sem_polo' &&
+      poloObjMap.get(poloFilter)?.isBillingExempt,
+  );
+
+  useEffect(() => {
+    if (selectedFilterPoloExempt && paymentFilter !== 'all') {
+      setPaymentFilter('all');
+    }
+  }, [selectedFilterPoloExempt, paymentFilter]);
 
   const withoutPoloCount = useMemo(
     () => students.filter((s) => !hasValidPolo(s)).length,
@@ -177,6 +201,9 @@ export function AdminStudentsPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [students, searchTerm, poloFilter, professorFilter, beltFilter, statusFilter, paymentFilter, poloMap]);
+
+  const showPaymentColumns =
+    !selectedFilterPoloExempt && filtered.some((s) => !isStudentPoloExempt(s));
 
   const handleFormSubmit = async (values: StudentFormValues) => {
     if (!userProfile) return;
@@ -225,17 +252,23 @@ export function AdminStudentsPage() {
   const handleDelete = async (student: Student) => {
     if (
       !window.confirm(
-        `Excluir PERMANENTEMENTE o aluno "${student.fullName}" e todos os seus registros (presenças, graduações, pagamentos e perfil) do banco de dados? Esta ação não pode ser desfeita.`,
+        `Excluir PERMANENTEMENTE o aluno "${student.fullName}" (${student.email || 'sem e-mail'}) e todos os seus registros (presenças, graduações, pagamentos, conta e e-mail)? Esta ação não pode ser desfeita.`,
       )
     ) {
       return;
     }
     try {
-      await deleteStudent(student);
-      showToast('Aluno excluído permanentemente.', 'success');
+      const res = await deleteStudent(student);
+      showToast(
+        res.authDeleted
+          ? 'Aluno, conta e e-mail excluídos permanentemente!'
+          : 'Aluno excluído do banco de dados.',
+        'success',
+      );
       await loadData();
-    } catch {
-      showToast('Erro ao excluir aluno.', 'error');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg || 'Erro ao excluir aluno.', 'error');
     }
   };
 
@@ -304,24 +337,65 @@ export function AdminStudentsPage() {
     }
   };
 
+  const pendingApprovalsCount = useMemo(
+    () => students.filter((s) => s.status === 'pendente_aprovacao').length,
+    [students],
+  );
+
+  const handleTabChange = (nextTab: StudentsHubTab) => {
+    if (nextTab === 'alunos' && activeTab !== 'alunos') {
+      void loadData();
+    }
+    setSearchParams(nextTab === 'alunos' ? {} : { tab: nextTab }, { replace: true });
+  };
+
   return (
     <AppShell
-      title="Todos os Alunos da Rede"
-      subtitle={`${filtered.length} exibidos de ${students.length} cadastros totais`}
+      title="Alunos & Equipe"
+      subtitle={
+        activeTab === 'aprovacoes'
+          ? 'Pré-cadastros de alunos aguardando aprovação na rede'
+          : activeTab === 'equipe'
+            ? 'Desenvolvedor, administradores, professores e monitores'
+            : `${filtered.length} exibidos de ${students.length} cadastros totais`
+      }
       actions={
-        <button
-          type="button"
-          onClick={() => {
-            setEditingStudent(null);
-            setFormOpen(true);
-          }}
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
-        >
-          <Plus className="h-4 w-4" />
-          Novo Aluno
-        </button>
+        activeTab === 'alunos' ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingStudent(null);
+              setFormOpen(true);
+            }}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
+          >
+            <Plus className="h-4 w-4" />
+            Novo Aluno
+          </button>
+        ) : undefined
       }
     >
+      <HubTabs
+        tabs={[
+          { id: 'alunos', label: 'Todos os Alunos', icon: Users },
+          {
+            id: 'aprovacoes',
+            label: 'Aprovações',
+            icon: UserCheck,
+            badge: pendingApprovalsCount,
+          },
+          { id: 'equipe', label: 'Equipe & Cargos', icon: ShieldCheck },
+        ]}
+        activeTab={activeTab}
+        onChange={handleTabChange}
+      />
+
+      {activeTab === 'aprovacoes' ? (
+        <ProfessorApprovalsPage embedded onChanged={() => void loadData()} />
+      ) : activeTab === 'equipe' ? (
+        <AdminProfessorsPage embedded />
+      ) : (
+        <>
       {/* Alerta de alunos sem polo */}
       {withoutPoloCount > 0 ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
@@ -410,17 +484,19 @@ export function AdminStudentsPage() {
             <option value="pendente_aprovacao">Pendentes</option>
           </select>
 
-          <select
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value)}
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
-          >
-            <option value="all">Pgto: Todos</option>
-            <option value="pago">Pago</option>
-            <option value="pendente">Pendente</option>
-            <option value="atrasado">Atrasado</option>
-            <option value="bolsista">Bolsista</option>
-          </select>
+          {!selectedFilterPoloExempt ? (
+            <select
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value)}
+              className="min-h-11 rounded-xl border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
+            >
+              <option value="all">Pgto: Todos</option>
+              <option value="pago">Pago</option>
+              <option value="pendente">Pendente</option>
+              <option value="atrasado">Atrasado</option>
+              <option value="bolsista">Bolsista</option>
+            </select>
+          ) : null}
         </div>
       </div>
 
@@ -434,7 +510,7 @@ export function AdminStudentsPage() {
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <CompactStudentDotLegend />
+          {showPaymentColumns ? <CompactStudentDotLegend /> : null}
           <ul className="divide-y divide-slate-100 md:hidden">
             {filtered.map((s) => {
               const missingPolo = !hasValidPolo(s);
@@ -446,6 +522,7 @@ export function AdminStudentsPage() {
                   student={s}
                   billingSettings={billingSettings}
                   isPresentToday={isPresentToday}
+                  hidePaymentStatus={isStudentPoloExempt(s)}
                   canLaunchAttendance={canLaunchAttendance}
                   onLaunchAttendance={() => setManualAttendanceStudent(s)}
                   onOpenDetail={() => setDetailStudent(s)}
@@ -479,7 +556,7 @@ export function AdminStudentsPage() {
                   <th className="px-4 py-3">Polo / Professor</th>
                   <th className="px-4 py-3">Graduação</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Financeiro</th>
+                  {showPaymentColumns ? <th className="px-4 py-3">Financeiro</th> : null}
                   <th className="px-5 py-3 text-right">Ações</th>
                 </tr>
               </thead>
@@ -532,9 +609,17 @@ export function AdminStudentsPage() {
                       <td className="px-4 py-3.5">
                         <StudentStatusBadge status={s.status} />
                       </td>
-                      <td className="px-4 py-3.5">
-                        <PaymentStatusBadge status={s.paymentStatus} />
-                      </td>
+                      {showPaymentColumns ? (
+                        <td className="px-4 py-3.5">
+                          {isStudentPoloExempt(s) ? (
+                            <span className="text-xs font-medium text-slate-400">
+                              Polo gratuito
+                            </span>
+                          ) : (
+                            <PaymentStatusBadge status={s.paymentStatus} />
+                          )}
+                        </td>
+                      ) : null}
                       <td className="px-5 py-3.5 text-right">
                         <div className="flex justify-end gap-2">
                           {missingPolo ? (
@@ -597,6 +682,8 @@ export function AdminStudentsPage() {
         open={Boolean(detailStudent)}
         onClose={() => setDetailStudent(null)}
         student={detailStudent}
+        polos={polos}
+        isPoloExempt={detailStudent ? isStudentPoloExempt(detailStudent) : false}
         poloName={
           detailStudent && hasValidPolo(detailStudent)
             ? poloMap.get(detailStudent.poloId) ?? 'Polo'
@@ -646,6 +733,8 @@ export function AdminStudentsPage() {
           void loadData();
         }}
       />
+        </>
+      )}
     </AppShell>
   );
 }

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Award, CheckCircle2, CreditCard, Lock, Wallet } from 'lucide-react';
-import { CASH_SETTLEMENT_LABELS, PAYMENT_METHOD_LABELS } from '../../config/brand';
+import { Award, CheckCircle2, CreditCard, Info, Wallet } from 'lucide-react';
+import { PAYMENT_METHOD_LABELS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
 import { formatBRL } from '../../lib/currency';
 import { formatDateBR, formatMonthBR, getCurrentMonthString } from '../../lib/dates';
-import type { CashPaymentFormValues, ScholarshipFormValues } from '../../schemas/billing';
+import type { CashPaymentFormValues } from '../../schemas/billing';
 import {
   DEFAULT_BILLING_SETTINGS,
   getBillingSettings,
@@ -14,7 +14,7 @@ import {
   recordCashPayment,
   toggleMemberScholarship,
 } from '../../services/billing';
-import { isMercadoPagoPaidInvoice, listPayments } from '../../services/payments';
+import { listPayments } from '../../services/payments';
 import { listStudentsByPolo } from '../../services/students';
 import { isStaffOnlyRole, listMonitorsByPolo } from '../../services/users';
 import type {
@@ -26,7 +26,7 @@ import type {
   UserProfile,
 } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
-import { CashPaymentModal, ScholarshipModal } from '../../components/payments/BillingActionModals';
+import { CashPaymentModal } from '../../components/payments/BillingActionModals';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { CardSkeleton, KpiGridSkeleton } from '../../components/ui/Skeleton';
 import { StatCard } from '../../components/ui/StatCard';
@@ -40,13 +40,12 @@ interface PoloMemberRow {
   name: string;
   role: PayingRole;
   billingExempt: boolean;
-  scholarshipReason?: string | null;
   paymentStatus: Payment['status'] | 'bolsista';
   invoice: Payment | null;
 }
 
 export function ProfessorFinancePage() {
-  const { userProfile } = useAuth();
+  const { userProfile, isPoloBillingExempt } = useAuth();
   const { showToast } = useToast();
   const { polos, selectedPoloId, setSelectedPoloId, selectedPolo, loadingPolos } =
     useScopedPolos(userProfile);
@@ -61,7 +60,6 @@ export function ProfessorFinancePage() {
   const [loading, setLoading] = useState(false);
 
   const [cashTarget, setCashTarget] = useState<PoloMemberRow | null>(null);
-  const [scholarshipTarget, setScholarshipTarget] = useState<PoloMemberRow | null>(null);
 
   const loadData = useCallback(
     async (poloId: string) => {
@@ -111,12 +109,13 @@ export function ProfessorFinancePage() {
     const rows: PoloMemberRow[] = [];
     const seenUids = new Set<string>();
 
-    // Monitores do polo (exceto o próprio usuário logado)
+    const poloExempt = Boolean(selectedPolo?.isBillingExempt);
+
     for (const m of monitors) {
       if (m.uid === userProfile?.uid) continue;
       seenUids.add(m.uid);
       const invoice = payByKey.get(m.uid) ?? null;
-      const isExempt = Boolean(m.billingExempt);
+      const isExempt = Boolean(m.billingExempt || poloExempt);
       rows.push({
         key: m.uid,
         uid: m.uid,
@@ -124,25 +123,22 @@ export function ProfessorFinancePage() {
         name: m.name,
         role: 'monitor',
         billingExempt: isExempt,
-        scholarshipReason: m.scholarshipReason ?? null,
         paymentStatus: isExempt ? 'bolsista' : invoice?.status ?? m.paymentStatus ?? 'pendente',
         invoice,
       });
     }
 
-    // Alunos ativos do polo (exceto eventual ficha ligada à equipe: professor/admin/developer)
     for (const s of students) {
       if (s.status !== 'ativo') continue;
       if (isStaffOnlyRole(s.memberRole)) continue;
       if (s.uid && s.uid === userProfile?.uid) continue;
       if (s.uid && seenUids.has(s.uid)) {
-        // Completa studentId no registro de monitor já inserido
         const existing = rows.find((r) => r.uid === s.uid);
         if (existing) existing.studentId = s.id;
         continue;
       }
       const invoice = (s.uid && payByKey.get(s.uid)) || payByKey.get(s.id) || null;
-      const isExempt = Boolean(s.billingExempt);
+      const isExempt = Boolean(s.billingExempt || poloExempt);
       rows.push({
         key: s.uid || s.id,
         uid: s.uid ?? null,
@@ -150,14 +146,20 @@ export function ProfessorFinancePage() {
         name: s.fullName,
         role: 'aluno',
         billingExempt: isExempt,
-        scholarshipReason: s.scholarshipReason ?? null,
         paymentStatus: isExempt ? 'bolsista' : invoice?.status ?? s.paymentStatus ?? 'pendente',
         invoice,
       });
     }
 
     return rows.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [students, monitors, payments, userProfile?.uid]);
+  }, [students, monitors, payments, userProfile?.uid, selectedPolo?.isBillingExempt]);
+
+  const poloMonthlyAmount =
+    selectedPolo?.monthlyFee !== undefined &&
+    selectedPolo.monthlyFee !== null &&
+    selectedPolo.monthlyFee > 0
+      ? selectedPolo.monthlyFee
+      : defaultPlan?.amount ?? 180;
 
   const filteredRows = useMemo(() => {
     if (statusFilter === 'all') return memberRows;
@@ -169,20 +171,13 @@ export function ProfessorFinancePage() {
     const open = payments
       .filter((p) => p.status === 'pendente' || p.status === 'atrasado')
       .reduce((a, b) => a + b.amount, 0);
-    const toSettle = payments
-      .filter(
-        (p) =>
-          p.cashSettlementStatus === 'pendente_repasse' &&
-          p.receivedByUid === userProfile?.uid,
-      )
-      .reduce((a, b) => a + b.amount, 0);
-    return { paid, open, toSettle };
-  }, [payments, userProfile?.uid]);
+    const scholars = memberRows.filter((r) => r.billingExempt).length;
+    return { paid, open, scholars };
+  }, [payments, memberRows]);
 
-  const canProfessorAct =
-    userProfile?.role === 'admin' ||
-    userProfile?.role === 'developer' ||
-    settings.allowProfessorCashAndScholarship;
+  // Somente Administrador (ou Desenvolvedor) pode dar baixa ou alterar bolsas
+  const canGiveBaixa =
+    userProfile?.role === 'admin' || userProfile?.role === 'developer';
 
   const handleConfirmCash = async (values: CashPaymentFormValues) => {
     if (!userProfile || !cashTarget || !selectedPoloId) return;
@@ -201,36 +196,19 @@ export function ProfessorFinancePage() {
         planName: defaultPlan?.name,
         graceUntilDay: settings.graceUntilDay,
       });
-      showToast('Baixa em dinheiro confirmada! Check-in liberado.', 'success');
+      showToast('Baixa confirmada!', 'success');
       await loadData(selectedPoloId);
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao registrar dinheiro.', 'error');
+      showToast(err instanceof Error ? err.message : 'Erro ao registrar pagamento.', 'error');
     }
   };
 
-  const handleGrantScholarship = async (values: ScholarshipFormValues) => {
-    if (!userProfile || !scholarshipTarget || !selectedPoloId) return;
-    try {
-      await toggleMemberScholarship({
-        actor: userProfile,
-        targetUid: scholarshipTarget.uid,
-        targetStudentId: scholarshipTarget.studentId,
-        targetName: scholarshipTarget.name,
-        targetRole: scholarshipTarget.role,
-        targetPoloId: selectedPoloId,
-        grant: true,
-        reason: values.reason,
-      });
-      showToast(`${scholarshipTarget.name} marcado como Bolsista.`, 'success');
-      await loadData(selectedPoloId);
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao conceder bolsa.', 'error');
-    }
-  };
-
-  const handleRevokeScholarship = async (row: PoloMemberRow) => {
+  const handleToggleScholarship = async (row: PoloMemberRow, grant: boolean) => {
     if (!userProfile || !selectedPoloId) return;
-    if (!window.confirm(`Remover bolsa de ${row.name}?`)) return;
+    const msg = grant
+      ? `Conceder bolsa (isenção) para ${row.name}?`
+      : `Remover bolsa de ${row.name}?`;
+    if (!window.confirm(msg)) return;
     try {
       await toggleMemberScholarship({
         actor: userProfile,
@@ -239,12 +217,15 @@ export function ProfessorFinancePage() {
         targetName: row.name,
         targetRole: row.role,
         targetPoloId: selectedPoloId,
-        grant: false,
+        grant,
       });
-      showToast(`Bolsa de ${row.name} removida.`, 'info');
+      showToast(
+        grant ? `${row.name} marcado como Bolsista.` : `Bolsa de ${row.name} removida.`,
+        grant ? 'success' : 'info',
+      );
       await loadData(selectedPoloId);
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Erro ao remover bolsa.', 'error');
+      showToast(err instanceof Error ? err.message : 'Erro ao alterar bolsa.', 'error');
     }
   };
 
@@ -253,22 +234,50 @@ export function ProfessorFinancePage() {
       title="Financeiro do Polo"
       subtitle={
         selectedPolo
-          ? `${selectedPolo.name} • ${formatMonthBR(referenceMonth)} (Recebimento centralizado no Admin)`
+          ? `${selectedPolo.name} • ${formatMonthBR(referenceMonth)} (Baixas feitas pelo Administrador)`
           : ''
       }
       polos={polos}
       selectedPoloId={selectedPoloId}
       onSelectPolo={setSelectedPoloId}
       actions={
-        <Link
-          to="/minha-mensalidade"
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
-        >
-          <Wallet className="h-4 w-4 text-[#C81E1E]" />
-          Minha Mensalidade
-        </Link>
+        !isPoloBillingExempt ? (
+          <Link
+            to="/minha-mensalidade"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
+          >
+            <Wallet className="h-4 w-4 text-[#C81E1E]" />
+            Minha Mensalidade
+          </Link>
+        ) : undefined
       }
     >
+      {selectedPolo?.isBillingExempt ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-2xs">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+            <Info className="h-6 w-6" />
+          </div>
+          <h2 className="mt-3 text-lg font-extrabold text-slate-900">
+            {selectedPolo.name} — Polo Isento de Mensalidade
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-600">
+            Este polo é gratuito e isento de mensalidades. Os alunos e membros não possuem
+            cobranças nem controle financeiro ativo neste polo.
+          </p>
+        </div>
+      ) : (
+        <>
+          {!canGiveBaixa ? (
+        <div className="mb-5 flex items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4 text-xs text-blue-950">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
+          <p>
+            <strong>Visualização de acompanhamento:</strong> os alunos pagam diretamente na chave
+            Pix e avisam no app. Somente o <strong>Administrador</strong> dá baixa nas mensalidades
+            ou altera bolsas.
+          </p>
+        </div>
+      ) : null}
+
       <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2">
         <input
           type="month"
@@ -310,11 +319,9 @@ export function ProfessorFinancePage() {
               tone="crimson"
             />
             <StatCard
-              label="Dinheiro a Repassar ao Admin"
-              value={formatBRL(totals.toSettle)}
-              hint="Baixas em dinheiro feitas por você"
-              icon={Wallet}
-              tone="amber"
+              label="Bolsistas no Polo"
+              value={String(totals.scholars)}
+              icon={Award}
             />
           </div>
 
@@ -334,24 +341,18 @@ export function ProfessorFinancePage() {
                       <th className="px-4 py-3">Vencimento</th>
                       <th className="px-4 py-3 text-right">Valor</th>
                       <th className="px-4 py-3">Status</th>
-                      <th className="px-5 py-3 text-right">Ações</th>
+                      {canGiveBaixa ? <th className="px-5 py-3 text-right">Ações</th> : null}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredRows.map((row) => {
                       const inv = row.invoice;
-                      const isMpPaid = inv ? isMercadoPagoPaidInvoice(inv) : false;
                       return (
                         <tr key={row.key} className="hover:bg-slate-50/70">
                           <td className="px-5 py-3.5">
                             <p className="font-bold text-slate-900">{row.name}</p>
                             <div className="mt-1 flex items-center gap-2">
                               <RoleBadge role={row.role} />
-                              {row.scholarshipReason ? (
-                                <span className="text-[11px] text-blue-700">
-                                  {row.scholarshipReason}
-                                </span>
-                              ) : null}
                             </div>
                           </td>
                           <td className="tabular-nums px-4 py-3.5 text-slate-600">
@@ -360,7 +361,7 @@ export function ProfessorFinancePage() {
                           <td className="tabular-nums px-4 py-3.5 text-right font-bold text-slate-900">
                             {row.billingExempt
                               ? 'Isento'
-                              : formatBRL(inv?.amount ?? defaultPlan?.amount ?? 180)}
+                              : formatBRL(inv?.amount ?? poloMonthlyAmount)}
                           </td>
                           <td className="px-4 py-3.5">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -370,22 +371,15 @@ export function ProfessorFinancePage() {
                                   ({PAYMENT_METHOD_LABELS[inv.method]})
                                 </span>
                               ) : null}
-                              {inv?.cashSettlementStatus === 'pendente_repasse' ? (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                  {CASH_SETTLEMENT_LABELS.pendente_repasse}
+                              {inv?.pixReportedAt && row.paymentStatus !== 'pago' ? (
+                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-900">
+                                  Pix informado
                                 </span>
                               ) : null}
                             </div>
                           </td>
-                          <td className="px-5 py-3.5 text-right">
-                            {!canProfessorAct ? (
-                              <span className="text-xs text-slate-400">Somente leitura</span>
-                            ) : isMpPaid ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-                                <Lock className="h-3 w-3" />
-                                Pago via Mercado Pago
-                              </span>
-                            ) : (
+                          {canGiveBaixa ? (
+                            <td className="px-5 py-3.5 text-right">
                               <div className="flex flex-wrap justify-end gap-1.5">
                                 {!row.billingExempt && row.paymentStatus !== 'pago' ? (
                                   <button
@@ -393,30 +387,30 @@ export function ProfessorFinancePage() {
                                     onClick={() => setCashTarget(row)}
                                     className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                                   >
-                                    Baixa Dinheiro
+                                    Dar Baixa
                                   </button>
                                 ) : null}
                                 {row.billingExempt ? (
                                   <button
                                     type="button"
-                                    onClick={() => void handleRevokeScholarship(row)}
+                                    onClick={() => void handleToggleScholarship(row, false)}
                                     className="min-h-9 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
                                   >
-                                    Remover Bolsa
+                                    Revogar Bolsa
                                   </button>
                                 ) : row.paymentStatus !== 'pago' ? (
                                   <button
                                     type="button"
-                                    onClick={() => setScholarshipTarget(row)}
+                                    onClick={() => void handleToggleScholarship(row, true)}
                                     className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                                   >
                                     <Award className="h-3.5 w-3.5" />
-                                    Bolsista
+                                    Dar Bolsa
                                   </button>
                                 ) : null}
                               </div>
-                            )}
-                          </td>
+                            </td>
+                          ) : null}
                         </tr>
                       );
                     })}
@@ -427,22 +421,16 @@ export function ProfessorFinancePage() {
           )}
         </div>
       )}
+        </>
+      )}
 
       <CashPaymentModal
         open={Boolean(cashTarget)}
         onClose={() => setCashTarget(null)}
         memberName={cashTarget?.name ?? ''}
-        defaultAmount={cashTarget?.invoice?.amount ?? defaultPlan?.amount ?? 180}
+        defaultAmount={cashTarget?.invoice?.amount ?? poloMonthlyAmount}
         defaultMonth={referenceMonth}
-        isProfessorActor
         onConfirm={handleConfirmCash}
-      />
-
-      <ScholarshipModal
-        open={Boolean(scholarshipTarget)}
-        onClose={() => setScholarshipTarget(null)}
-        memberName={scholarshipTarget?.name ?? ''}
-        onConfirm={handleGrantScholarship}
       />
     </AppShell>
   );

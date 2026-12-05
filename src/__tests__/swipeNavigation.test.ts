@@ -165,4 +165,27 @@ describe('Navegação por Swipe entre Abas Mobile — IFPJJ', () => {
       }),
     ).toBeNull();
   });
+
+  it('suporta swipe horizontal nas 5 abas principais do Administrador e Desenvolvedor', () => {
+    const adminTabs = [
+      '/admin',
+      '/professor/qrcode',
+      '/admin/alunos',
+      '/admin/financeiro',
+      '/mural',
+    ];
+    expect(resolveActiveMobileTabIndex('/admin/alunos', adminTabs)).toBe(2);
+    expect(
+      evaluateHorizontalTabSwipe({
+        startX: 280,
+        startY: 300,
+        endX: 160,
+        endY: 305,
+        durationMs: 220,
+        viewportWidth: 390,
+        currentIndex: 2,
+        tabPaths: adminTabs,
+      }),
+    ).toEqual({ targetPath: '/admin/financeiro', direction: 'next' });
+  });
 });

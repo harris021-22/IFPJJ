@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   Award,
+  Bell,
   Calendar,
   CalendarClock,
   CheckCircle2,
@@ -11,25 +13,27 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { BILLING_DUE_DAY, evaluateMemberCheckInAccess } from '../../lib/billing';
-import { formatDateBR, formatDurationSince, getTodayDateString } from '../../lib/dates';
+import { useMural } from '../../contexts/MuralContext';
+import { BILLING_DUE_DAY } from '../../lib/billing';
+import { formatDateBR, formatDateTimeBR, formatDurationSince, getTodayDateString } from '../../lib/dates';
+import { formatScheduleTimeRange } from '../../lib/schedules';
 import {
   checkStudentCheckedInToday,
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
-import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
 import { getPolosByIds } from '../../services/polos';
-import type { BillingSettings, CheckInRequest, Polo } from '../../types/models';
+import { subscribeClassSchedulesByPolo } from '../../services/schedules';
+import type { CheckInRequest, ClassSchedule, Polo } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
-import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { BeltBadge, BeltVisualBar } from '../../components/ui/BeltBadge';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { PaymentStatusBadge } from '../../components/ui/StatusBadge';
 
 export function StudentHomePage() {
-  const { userProfile, studentProfile, refreshStudentProfile } = useAuth();
+  const { studentProfile, refreshStudentProfile } = useAuth();
+  const { latestNotice, unreadCount } = useMural();
   const [polo, setPolo] = useState<Polo | null>(null);
-  const [billingSettings, setBillingSettings] = useState<BillingSettings>(DEFAULT_BILLING_SETTINGS);
+  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [checkedInToday, setCheckedInToday] = useState(false);
   const [todayRequest, setTodayRequest] = useState<CheckInRequest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -77,26 +81,26 @@ export function StudentHomePage() {
       },
     );
 
-    const unsubBilling = subscribeBillingSettings((s) => {
-      if (active) setBillingSettings(s);
-    });
+    const unsubSchedules = studentPoloId
+      ? subscribeClassSchedulesByPolo(
+          studentPoloId,
+          (list) => {
+            if (active) setSchedules(list.filter((s) => s.active));
+          },
+          () => {
+            // Silencia erro transitório
+          },
+        )
+      : () => undefined;
 
     return () => {
       active = false;
       unsubReq();
-      unsubBilling();
+      unsubSchedules();
     };
   }, [studentId, studentPoloId, studentLastCheckInDate, today, refreshStudentProfile]);
 
-  const accessEval = useMemo(
-    () =>
-      evaluateMemberCheckInAccess({
-        userProfile,
-        studentProfile,
-        billingSettings,
-      }),
-    [userProfile, studentProfile, billingSettings],
-  );
+  const cancelledTodaySchedules = schedules.filter((sch) => Boolean(sch.cancelledDates?.[today]));
 
   if (!studentProfile) return null;
 
@@ -113,7 +117,32 @@ export function StudentHomePage() {
         <CardSkeleton rows={4} />
       ) : (
         <div className="space-y-5">
-          <CheckInAccessBanner evaluation={accessEval} compact />
+          {cancelledTodaySchedules.length > 0 ? (
+            <div className="rounded-2xl border border-red-300 bg-red-50 p-4 text-red-950 shadow-2xs">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-200 text-[#C81E1E]">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-sm font-extrabold text-red-950">
+                    Aviso: Aula Cancelada Hoje ({formatDateBR(today)})
+                  </h2>
+                  <div className="mt-1.5 space-y-1 text-xs text-red-900">
+                    {cancelledTodaySchedules.map((sch) => {
+                      const info = sch.cancelledDates?.[today];
+                      return (
+                        <p key={sch.id}>
+                          <strong>{sch.title}</strong> ({formatScheduleTimeRange(sch)}) —
+                          Cancelada por {info?.cancelledByName ?? `Prof. ${sch.professorName}`}
+                          {info?.reason ? ` • Motivo: ${info.reason}` : ''}
+                        </p>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {/* Card Principal de Check-in */}
           <div className="rounded-2xl border border-slate-200 bg-[#0F172A] p-6 text-white shadow-sm">
@@ -175,6 +204,39 @@ export function StudentHomePage() {
             </div>
           </div>
 
+          {/* Último aviso do Mural */}
+          {latestNotice ? (
+            <Link
+              to="/mural?expand=latest"
+              className="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs transition-colors hover:border-[#C81E1E]/40"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-50 text-[#C81E1E]">
+                  <Bell className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-[#C81E1E] uppercase">
+                      Mural de Avisos
+                    </span>
+                    {unreadCount > 0 ? (
+                      <span className="rounded-full bg-[#C81E1E] px-2 py-0.5 text-[10px] font-bold text-white">
+                        {unreadCount} novo(s)
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 truncate text-sm font-bold text-slate-900">
+                    {latestNotice.title}
+                  </p>
+                  <p className="mt-0.5 line-clamp-2 text-xs text-slate-600">{latestNotice.body}</p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {formatDateTimeBR(latestNotice.createdAt)} • Toque para ver todos os avisos
+                  </p>
+                </div>
+              </div>
+            </Link>
+          ) : null}
+
           {/* Card de Graduação Atual */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -223,37 +285,43 @@ export function StudentHomePage() {
           </div>
 
           {/* Situação Financeira + Vínculo */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <CreditCard className="h-5 w-5 text-slate-700" />
-                  <h3 className="text-sm font-bold text-slate-900">Status da Mensalidade</h3>
+          <div
+            className={`grid grid-cols-1 gap-4 ${
+              polo && !polo.isBillingExempt ? 'sm:grid-cols-2' : ''
+            }`}
+          >
+            {polo && !polo.isBillingExempt ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="h-5 w-5 text-slate-700" />
+                    <h3 className="text-sm font-bold text-slate-900">Status da Mensalidade</h3>
+                  </div>
+                  <PaymentStatusBadge status={studentProfile.paymentStatus} />
                 </div>
-                <PaymentStatusBadge status={studentProfile.paymentStatus} />
+                <p className="mt-3 text-xs text-slate-600">
+                  Dia de vencimento cadastrado:{' '}
+                  <strong className="tabular-nums text-slate-900">
+                    todo dia {studentProfile.dueDay || BILLING_DUE_DAY}
+                  </strong>
+                  .
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-4">
+                  <Link
+                    to="/minha-mensalidade"
+                    className="inline-block text-xs font-bold text-[#C81E1E] hover:underline"
+                  >
+                    Pagar / Gerenciar Mensalidade
+                  </Link>
+                  <Link
+                    to="/aluno/historico"
+                    className="inline-block text-xs font-semibold text-slate-600 hover:underline"
+                  >
+                    Ver histórico completo
+                  </Link>
+                </div>
               </div>
-              <p className="mt-3 text-xs text-slate-600">
-                Dia de vencimento cadastrado:{' '}
-                <strong className="tabular-nums text-slate-900">
-                  todo dia {studentProfile.dueDay || BILLING_DUE_DAY}
-                </strong>
-                .
-              </p>
-              <div className="mt-3 flex flex-wrap items-center gap-4">
-                <Link
-                  to="/minha-mensalidade"
-                  className="inline-block text-xs font-bold text-[#C81E1E] hover:underline"
-                >
-                  Pagar / Gerenciar Mensalidade
-                </Link>
-                <Link
-                  to="/aluno/historico"
-                  className="inline-block text-xs font-semibold text-slate-600 hover:underline"
-                >
-                  Ver histórico completo
-                </Link>
-              </div>
-            </div>
+            ) : null}
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
               <div className="flex items-center gap-2">

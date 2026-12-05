@@ -1,7 +1,5 @@
 const {
   BILLING_DUE_DAY,
-  BILLING_GRACE_UNTIL_DAY,
-  getGraceEndDate,
   isPayingRole,
 } = require('./billing');
 
@@ -91,17 +89,11 @@ function toDateSafeServer(value) {
 }
 
 /**
- * Define o estágio de notificação financeira para o dia do mês.
- * Prioridade: blocked > pre_block_today > pre_block_2d > overdue_start > due_day.
+ * Define o estágio de lembrete financeiro (sem bloqueio de 15 dias):
+ * - `due_day`: no dia do vencimento
+ * - `overdue_start`: no dia seguinte ao vencimento caso siga pendente/atrasado
  */
-function getPaymentNotificationStage(
-  day,
-  dueDay = BILLING_DUE_DAY,
-  graceDay = BILLING_GRACE_UNTIL_DAY,
-) {
-  if (day === graceDay + 1) return 'blocked';
-  if (day === graceDay) return 'pre_block_today';
-  if (day === graceDay - 2) return 'pre_block_2d';
+function getPaymentNotificationStage(day, dueDay = BILLING_DUE_DAY) {
   if (day === dueDay + 1) return 'overdue_start';
   if (day === dueDay) return 'due_day';
   return null;
@@ -112,19 +104,23 @@ function evaluatePaymentNotificationForMember({
   user,
   student = null,
   payment = null,
+  polo = null,
   settings = {},
   now = new Date(),
 }) {
   const { day, yyyyMm } = getBrasiliaDateTimeParts(now);
   const dueDay = Number((settings && settings.dueDay) || BILLING_DUE_DAY);
-  const graceDay = Number((settings && settings.graceUntilDay) || BILLING_GRACE_UNTIL_DAY);
 
-  const stage = getPaymentNotificationStage(day, dueDay, graceDay);
+  const stage = getPaymentNotificationStage(day, dueDay);
   if (!stage) return null;
 
   if (!user || user.active !== true) return null;
   if (!isPayingRole(user.role)) return null;
-  if (user.billingExempt === true || (student && student.billingExempt === true)) {
+  if (
+    user.billingExempt === true ||
+    (student && student.billingExempt === true) ||
+    (polo && polo.isBillingExempt === true)
+  ) {
     return null;
   }
 
@@ -141,34 +137,6 @@ function evaluatePaymentNotificationForMember({
     return null;
   }
 
-  const graceEnd = getGraceEndDate(yyyyMm, graceDay);
-  const accessValidUntil = toDateSafeServer(
-    user.accessValidUntil !== undefined && user.accessValidUntil !== null
-      ? user.accessValidUntil
-      : student
-        ? student.accessValidUntil
-        : null,
-  );
-
-  // Já quitou antecipadamente ou entrou a partir do dia 16 (acesso válido além deste mês)
-  if (accessValidUntil && accessValidUntil.getTime() > graceEnd.getTime()) {
-    return null;
-  }
-
-  if (stage === 'pre_block_2d' || stage === 'pre_block_today' || stage === 'blocked') {
-    const manualOverrideUntil = toDateSafeServer(
-      user.manualAccessOverrideUntil !== undefined && user.manualAccessOverrideUntil !== null
-        ? user.manualAccessOverrideUntil
-        : student
-          ? student.manualAccessOverrideUntil
-          : null,
-    );
-    const threshold = stage === 'blocked' ? now.getTime() : graceEnd.getTime();
-    if (manualOverrideUntil && manualOverrideUntil.getTime() >= threshold) {
-      return null;
-    }
-  }
-
   const monthLabel = formatMonthPtBr(yyyyMm);
   let title = '';
   let body = '';
@@ -176,28 +144,11 @@ function evaluatePaymentNotificationForMember({
   switch (stage) {
     case 'due_day':
       title = `Mensalidade vence hoje (dia ${dueDay})`;
-      body = `Sua mensalidade de ${monthLabel} vence hoje. Pague via Pix ou Cartão em "Minha Mensalidade".`;
+      body = `Sua mensalidade de ${monthLabel} vence hoje. Copie a chave Pix e avise o Administrador em "Minha Mensalidade".`;
       break;
     case 'overdue_start':
-      title = `Mensalidade em aberto — prazo até dia ${graceDay}`;
-      body = `Sua mensalidade de ${monthLabel} venceu ontem (dia ${dueDay}). Regularize até o dia ${graceDay} para evitar o bloqueio do check-in.`;
-      break;
-    case 'pre_block_2d':
-      title = 'Atenção: bloqueio do check-in em 2 dias';
-      body = `Sua mensalidade de ${monthLabel} segue em aberto. Pague até o dia ${graceDay} para manter seu acesso liberado nos treinos.`;
-      break;
-    case 'pre_block_today':
-      title = 'Último dia antes do bloqueio do check-in!';
-      body = `Hoje (dia ${graceDay}) encerra o prazo de tolerância da mensalidade de ${monthLabel}. Regularize agora para não ser bloqueado amanhã.`;
-      break;
-    case 'blocked':
-      if (settings && settings.blockCheckInWhenOverdue === true) {
-        title = 'Check-in bloqueado por mensalidade em atraso';
-        body = `O prazo de tolerância (dia ${graceDay}) encerrou. Regularize sua mensalidade de ${monthLabel} em "Minha Mensalidade" para liberar o acesso na hora.`;
-      } else {
-        title = `Mensalidade de ${monthLabel} em atraso`;
-        body = `O prazo de tolerância (dia ${graceDay}) encerrou. Acesse "Minha Mensalidade" para regularizar seu pagamento.`;
-      }
+      title = `Mensalidade de ${monthLabel} em aberto`;
+      body = `Sua mensalidade de ${monthLabel} venceu ontem (dia ${dueDay}). Acesse "Minha Mensalidade" para pagar via Pix.`;
       break;
     default:
       return null;
@@ -207,10 +158,19 @@ function evaluatePaymentNotificationForMember({
     stage,
     title,
     body,
-    url: '/minha-mensalidade',
+    url: '/mural',
     tag: `payment-${yyyyMm}-${stage}`,
     dedupeKey: `pay_${uid}_${yyyyMm}_${stage}`,
   };
+}
+
+function isScheduleCancelledOnDate(schedule, yyyyMmDd) {
+  return Boolean(
+    schedule &&
+      schedule.cancelledDates &&
+      typeof schedule.cancelledDates === 'object' &&
+      schedule.cancelledDates[yyyyMmDd],
+  );
 }
 
 function evaluateScheduleRemindersDue({
@@ -225,6 +185,9 @@ function evaluateScheduleRemindersDue({
   for (const schedule of schedules) {
     if (!schedule || schedule.active !== true) continue;
     if (!Array.isArray(schedule.daysOfWeek) || !schedule.daysOfWeek.includes(dayOfWeek)) {
+      continue;
+    }
+    if (isScheduleCancelledOnDate(schedule, yyyyMmDd)) {
       continue;
     }
 
@@ -262,7 +225,7 @@ function buildScheduleNotificationContent({ schedule, poloName = '', stage }) {
     return {
       title: `Treino em 30 min: ${schedule.title}`,
       body: `${schedule.startTime}–${schedule.endTime}${poloSuffix}. O check-in já está aberto no app!`,
-      url: '/aluno/checkin',
+      url: '/mural',
       tag: `class-${schedule.id}-before30`,
     };
   }
@@ -270,8 +233,50 @@ function buildScheduleNotificationContent({ schedule, poloName = '', stage }) {
   return {
     title: `Hora do treino! ${schedule.title}`,
     body: `A aula das ${schedule.startTime}${poloSuffix} está começando agora. Não esqueça do check-in!`,
-    url: '/aluno/checkin',
+    url: '/mural',
     tag: `class-${schedule.id}-start`,
+  };
+}
+
+function buildDailyClassDayNotificationContent({
+  poloId,
+  poloName = '',
+  schedules = [],
+  date,
+}) {
+  const activeSchedules = schedules
+    .filter((s) => s && s.active === true && !isScheduleCancelledOnDate(s, date))
+    .sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+
+  if (activeSchedules.length === 0) return null;
+
+  const summary = activeSchedules
+    .map((s) => `${s.title} (${s.startTime})`)
+    .join(', ');
+
+  return {
+    title: poloName ? `Hoje tem treino — ${poloName}` : 'Hoje é dia de aula!',
+    body: `Aulas de hoje: ${summary}. Confira seus horários e faça check-in no app!`,
+    url: '/mural',
+    tag: `class-day-${poloId}-${date}`,
+  };
+}
+
+function buildCancelledScheduleNotificationContent({
+  schedule,
+  poloName = '',
+  date,
+  cancellation = {},
+}) {
+  const poloSuffix = poloName ? ` (${poloName})` : '';
+  const cancelledBy = cancellation.cancelledByName || schedule.professorName || 'Professor';
+  const reasonSuffix = cancellation.reason ? ` Motivo: ${cancellation.reason}` : '';
+
+  return {
+    title: `Aula cancelada hoje: ${schedule.title}`,
+    body: `A aula das ${schedule.startTime}–${schedule.endTime}${poloSuffix} foi cancelada por ${cancelledBy}.${reasonSuffix}`,
+    url: '/mural',
+    tag: `class-cancelled-${schedule.id}-${date}`,
   };
 }
 
@@ -283,6 +288,9 @@ module.exports = {
   toDateSafeServer,
   getPaymentNotificationStage,
   evaluatePaymentNotificationForMember,
+  isScheduleCancelledOnDate,
   evaluateScheduleRemindersDue,
   buildScheduleNotificationContent,
+  buildDailyClassDayNotificationContent,
+  buildCancelledScheduleNotificationContent,
 };

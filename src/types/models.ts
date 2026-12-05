@@ -74,6 +74,57 @@ export interface PushTokenRecord {
   updatedAt?: Timestamp | string | null;
 }
 
+export type PushAudienceType =
+  | 'all'
+  | 'students'
+  | 'professors'
+  | 'staff'
+  | 'polo'
+  | 'polo_monitors';
+
+export type MuralNoticeCategory =
+  | 'announcement'
+  | 'schedule_cancelled'
+  | 'schedule_day'
+  | 'schedule_reminder'
+  | 'payment';
+
+export type MuralNoticeScope = PushAudienceType | 'user';
+
+export interface MuralNotice {
+  id: string;
+  title: string;
+  body: string;
+  category: MuralNoticeCategory;
+  scope: MuralNoticeScope;
+  poloId?: string | null;
+  poloName?: string | null;
+  targetUid?: string | null;
+  url: string;
+  authorName: string;
+  authorUid?: string | null;
+  createdAt?: Timestamp | string | null;
+  expiresAt?: Timestamp | string | null;
+}
+
+export interface PushBroadcast {
+  id: string;
+  title: string;
+  body: string;
+  audienceType: PushAudienceType;
+  audienceLabel: string;
+  poloId?: string | null;
+  poloName?: string | null;
+  url: string;
+  sentByUid: string;
+  sentByName: string;
+  targetUsersCount: number;
+  tokenCount: number;
+  sentCount: number;
+  failedCount: number;
+  createdAt?: Timestamp | string | null;
+}
+
 export interface UserProfile extends UserBillingFields {
   uid: string;
   name: string;
@@ -96,6 +147,9 @@ export interface Polo {
   id: string;
   name: string;
   address: string;
+  notes?: string | null;
+  monthlyFee?: number | null;
+  isBillingExempt?: boolean;
   active: boolean;
   professorIds: string[];
   professorSummaries: ProfessorSummary[];
@@ -167,6 +221,13 @@ export interface DailyQrCode {
 export type AttendanceMethod = 'qr' | 'checkin' | 'manual';
 export type CheckInRequestStatus = 'pendente' | 'aprovado' | 'recusado';
 
+export interface ClassScheduleCancellation {
+  reason?: string | null;
+  cancelledBy: string;
+  cancelledByName: string;
+  cancelledAt?: string | null;
+}
+
 export interface ClassSchedule {
   id: string;
   poloId: string;
@@ -177,6 +238,7 @@ export interface ClassSchedule {
   startTime: string;
   endTime: string;
   active: boolean;
+  cancelledDates?: Record<string, ClassScheduleCancellation>;
   createdAt?: Timestamp | string | null;
   updatedAt?: Timestamp | string | null;
 }
@@ -252,6 +314,10 @@ export interface Payment {
   pixQrCodeBase64?: string | null;
   pixCopyPaste?: string | null;
   pixExpiresAt?: Timestamp | string | null;
+  pixReportedAt?: Timestamp | string | null;
+  pixReportedByUid?: string | null;
+  pixReportedByName?: string | null;
+  pixReportNote?: string | null;
   checkoutUrl?: string | null;
   confirmedBy?: string | null;
   receivedByUid?: string | null;
@@ -296,6 +362,10 @@ export interface BillingSettings {
   allowRecurringCard: boolean;
   allowMonthlyPix: boolean;
   allowProfessorCashAndScholarship: boolean;
+  pixKey?: string | null;
+  pixRecipientName?: string | null;
+  pixBankName?: string | null;
+  pixInstructions?: string | null;
   updatedBy?: string | null;
   updatedAt?: Timestamp | string | null;
 }

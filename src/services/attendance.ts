@@ -343,6 +343,15 @@ export async function submitStudentCheckInRequest(params: {
   const now = new Date();
   const today = getTodayDateString(now);
 
+  if (schedule.cancelledDates?.[today]) {
+    const cancelReason = schedule.cancelledDates[today].reason;
+    throw new Error(
+      cancelReason
+        ? `Esta aula foi cancelada hoje: ${cancelReason}`
+        : 'Esta aula foi cancelada hoje pelo professor.',
+    );
+  }
+
   if (!schedule.daysOfWeek.includes(now.getDay())) {
     throw new Error('Esta aula não acontece hoje.');
   }

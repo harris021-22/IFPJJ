@@ -21,7 +21,7 @@ import { AppShell } from '../../components/layout/AppShell';
 import { CardSkeleton, KpiGridSkeleton } from '../../components/ui/Skeleton';
 import { StatCard } from '../../components/ui/StatCard';
 
-export function AdminAnalyticsPage() {
+export function AdminAnalyticsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [polos, setPolos] = useState<Polo[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,46 +68,42 @@ export function AdminAnalyticsPage() {
     return { totalEntries, totalExits, net, currentActive };
   }, [movement, students, poloFilter]);
 
-  return (
-    <AppShell
-      title="Painel de Análise — Entradas x Saídas"
-      subtitle="Movimentação de matrículas e evasões filtrável por polo ou rede inteira."
-      actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={selectedPoloId}
-            onChange={(e) => setSelectedPoloId(e.target.value)}
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
-            aria-label="Filtrar por polo"
-          >
-            <option value="all">Toda a Rede</option>
-            {polos.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+  const filterControls = (
+    <div className="flex flex-wrap items-center gap-2">
+      <select
+        value={selectedPoloId}
+        onChange={(e) => setSelectedPoloId(e.target.value)}
+        className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
+        aria-label="Filtrar por polo"
+      >
+        <option value="all">Toda a Rede</option>
+        {polos.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </select>
 
-          <select
-            value={monthsCount}
-            onChange={(e) => setMonthsCount(Number(e.target.value))}
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
-            aria-label="Selecionar período"
-          >
-            <option value={3}>Últimos 3 meses</option>
-            <option value={6}>Últimos 6 meses</option>
-            <option value={12}>Últimos 12 meses</option>
-          </select>
-        </div>
-      }
-    >
-      {loading ? (
-        <div className="space-y-6">
-          <KpiGridSkeleton />
-          <CardSkeleton rows={5} />
-        </div>
-      ) : (
-        <div className="space-y-6">
+      <select
+        value={monthsCount}
+        onChange={(e) => setMonthsCount(Number(e.target.value))}
+        className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
+        aria-label="Selecionar período"
+      >
+        <option value={3}>Últimos 3 meses</option>
+        <option value={6}>Últimos 6 meses</option>
+        <option value={12}>Últimos 12 meses</option>
+      </select>
+    </div>
+  );
+
+  const content = loading ? (
+    <div className="space-y-6">
+      <KpiGridSkeleton />
+      <CardSkeleton rows={5} />
+    </div>
+  ) : (
+    <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard
               label="Alunos que Entraram"
@@ -264,7 +260,24 @@ export function AdminAnalyticsPage() {
             </div>
           </div>
         </div>
-      )}
+  );
+
+  if (embedded) {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-end">{filterControls}</div>
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <AppShell
+      title="Painel de Análise — Entradas x Saídas"
+      subtitle="Movimentação de matrículas e evasões filtrável por polo ou rede inteira."
+      actions={filterControls}
+    >
+      {content}
     </AppShell>
   );
 }

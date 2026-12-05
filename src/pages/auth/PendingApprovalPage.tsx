@@ -1,6 +1,7 @@
 import { Clock, LogOut, RefreshCw, XCircle } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { BeltBadge } from '../../components/ui/BeltBadge';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 
 export function PendingApprovalPage() {
   const { studentProfile, logout, refreshStudentProfile } = useAuth();
@@ -29,6 +30,11 @@ export function PendingApprovalPage() {
 
         {studentProfile ? (
           <div className="mt-5 flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-left text-xs text-slate-700">
+            <StudentAvatar
+              name={studentProfile.fullName}
+              photoUrl={studentProfile.photoUrl}
+              size="lg"
+            />
             <p className="font-bold text-slate-900">{studentProfile.fullName}</p>
             <BeltBadge belt={studentProfile.currentBelt} stripes={studentProfile.stripes} compact />
           </div>

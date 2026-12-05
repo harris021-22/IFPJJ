@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDocs,
   onSnapshot,
@@ -13,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type { ClassScheduleFormValues } from '../schemas/schedule';
-import type { ClassSchedule, UserProfile } from '../types/models';
+import type { ClassSchedule, ClassScheduleCancellation, UserProfile } from '../types/models';
 
 function getDb() {
   if (!db) throw new Error('Firebase Firestore não inicializado.');
@@ -28,6 +29,22 @@ function mapSchedule(id: string, data: Record<string, unknown>): ClassSchedule {
         .sort((a, b) => a - b)
     : [];
 
+  const rawCancelled =
+    data.cancelledDates && typeof data.cancelledDates === 'object'
+      ? (data.cancelledDates as Record<string, unknown>)
+      : {};
+  const cancelledDates: Record<string, ClassScheduleCancellation> = {};
+  for (const [dateKey, val] of Object.entries(rawCancelled)) {
+    if (!val || typeof val !== 'object') continue;
+    const item = val as Record<string, unknown>;
+    cancelledDates[dateKey] = {
+      reason: (item.reason as string | null) ?? null,
+      cancelledBy: String(item.cancelledBy ?? ''),
+      cancelledByName: String(item.cancelledByName ?? 'Professor'),
+      cancelledAt: (item.cancelledAt as string | null) ?? null,
+    };
+  }
+
   return {
     id,
     poloId: String(data.poloId ?? ''),
@@ -38,6 +55,7 @@ function mapSchedule(id: string, data: Record<string, unknown>): ClassSchedule {
     startTime: String(data.startTime ?? '19:00'),
     endTime: String(data.endTime ?? '20:30'),
     active: Boolean(data.active ?? true),
+    cancelledDates,
     createdAt: (data.createdAt as ClassSchedule['createdAt']) ?? null,
     updatedAt: (data.updatedAt as ClassSchedule['updatedAt']) ?? null,
   };
@@ -80,14 +98,14 @@ export function subscribeClassSchedulesByPolo(
 export async function createClassSchedule(
   poloId: string,
   values: ClassScheduleFormValues,
-  professor: UserProfile,
+  responsibleProfessor: { uid: string; name: string },
 ): Promise<string> {
   const firestore = getDb();
   const sortedDays = [...new Set(values.daysOfWeek)].sort((a, b) => a - b);
   const ref = await addDoc(collection(firestore, 'classSchedules'), {
     poloId,
-    professorId: professor.uid,
-    professorName: professor.name,
+    professorId: responsibleProfessor.uid,
+    professorName: responsibleProfessor.name,
     title: values.title.trim(),
     daysOfWeek: sortedDays,
     startTime: values.startTime,
@@ -102,17 +120,23 @@ export async function createClassSchedule(
 export async function updateClassSchedule(
   scheduleId: string,
   values: ClassScheduleFormValues,
+  responsibleProfessor?: { uid: string; name: string } | null,
 ): Promise<void> {
   const firestore = getDb();
   const sortedDays = [...new Set(values.daysOfWeek)].sort((a, b) => a - b);
-  await updateDoc(doc(firestore, 'classSchedules', scheduleId), {
+  const payload: Record<string, unknown> = {
     title: values.title.trim(),
     daysOfWeek: sortedDays,
     startTime: values.startTime,
     endTime: values.endTime,
     active: values.active,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (responsibleProfessor) {
+    payload.professorId = responsibleProfessor.uid;
+    payload.professorName = responsibleProfessor.name;
+  }
+  await updateDoc(doc(firestore, 'classSchedules', scheduleId), payload);
 }
 
 export async function toggleClassScheduleActive(
@@ -129,4 +153,34 @@ export async function toggleClassScheduleActive(
 export async function deleteClassSchedule(scheduleId: string): Promise<void> {
   const firestore = getDb();
   await deleteDoc(doc(firestore, 'classSchedules', scheduleId));
+}
+
+export async function cancelClassScheduleForDate(
+  scheduleId: string,
+  date: string,
+  actor: Pick<UserProfile, 'uid' | 'name'>,
+  reason?: string,
+): Promise<void> {
+  const firestore = getDb();
+  const payload: ClassScheduleCancellation = {
+    reason: reason?.trim() || null,
+    cancelledBy: actor.uid,
+    cancelledByName: actor.name,
+    cancelledAt: new Date().toISOString(),
+  };
+  await updateDoc(doc(firestore, 'classSchedules', scheduleId), {
+    [`cancelledDates.${date}`]: payload,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function restoreClassScheduleForDate(
+  scheduleId: string,
+  date: string,
+): Promise<void> {
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'classSchedules', scheduleId), {
+    [`cancelledDates.${date}`]: deleteField(),
+    updatedAt: serverTimestamp(),
+  });
 }

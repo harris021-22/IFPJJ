@@ -2,7 +2,7 @@
   "name": "ifpjj-functions",
   "private": true,
   "engines": {
-    "node": "20"
+    "node": "24"
   },
   "main": "index.js",
   "dependencies": {

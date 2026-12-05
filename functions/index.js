@@ -1,38 +1,33 @@
-const { onCall, onRequest, HttpsError } = require('firebase-functions/v2/https');
+const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
-const { defineSecret } = require('firebase-functions/params');
+const { onDocumentUpdated } = require('firebase-functions/v2/firestore');
 const admin = require('firebase-admin');
 
 const {
   BILLING_DUE_DAY,
   BILLING_GRACE_UNTIL_DAY,
-  computeAccessValidUntilForPaidMonth,
-  computeInitialAccessOnEnrollment,
   getBrasiliaDateParts,
   getMonthDueDate,
   getMonthGraceEndDateString,
-  getNextMonthString,
   isPayingRole,
-  verifyMercadoPagoSignature,
 } = require('./lib/billing');
 const {
   INVALID_FCM_TOKEN_CODES,
+  buildCancelledScheduleNotificationContent,
+  buildDailyClassDayNotificationContent,
   buildScheduleNotificationContent,
   evaluatePaymentNotificationForMember,
   evaluateScheduleRemindersDue,
-  formatMonthPtBr,
   getBrasiliaDateTimeParts,
   getPaymentNotificationStage,
 } = require('./lib/notifications');
-const mp = require('./lib/mercadopago');
 
 admin.initializeApp();
 
 const DEVELOPER_EMAIL = 'andrew.g.h.agh@gmail.com';
 const REGION = 'southamerica-east1';
-
-const MP_ACCESS_TOKEN = defineSecret('MP_ACCESS_TOKEN');
-const MP_WEBHOOK_SECRET = defineSecret('MP_WEBHOOK_SECRET');
+const MURAL_NOTICE_TTL_HOURS = 72;
+const MURAL_NOTICE_TTL_MS = MURAL_NOTICE_TTL_HOURS * 60 * 60 * 1000;
 
 async function getCallerProfile(request) {
   if (!request.auth) {
@@ -52,31 +47,84 @@ async function getCallerProfile(request) {
   return { uid, email, data, isDeveloper, isAdmin, isProfessor };
 }
 
-async function resolveMemberContext(db, uid) {
-  const userSnap = await db.collection('users').doc(uid).get();
-  if (!userSnap.exists) {
-    throw new HttpsError('not-found', 'Usuário não encontrado.');
-  }
-  const userData = userSnap.data();
-
-  let studentSnap = await db.collection('students').doc(uid).get();
-  if (!studentSnap.exists) {
-    const q = await db.collection('students').where('uid', '==', uid).limit(1).get();
-    if (!q.empty) studentSnap = q.docs[0];
-  }
-
-  return {
-    uid,
-    userRef: userSnap.ref,
-    userData,
-    studentRef: studentSnap.exists ? studentSnap.ref : null,
-    studentData: studentSnap.exists ? studentSnap.data() : null,
-  };
+/**
+ * Registra uma notificação na coleção `muralNotices` para aparecer no Mural de Avisos
+ * e no pop-up de entrada do app de todos os destinatários.
+ */
+async function saveMuralNotice(
+  db,
+  {
+    title,
+    body,
+    category,
+    scope,
+    poloId = null,
+    poloName = null,
+    targetUid = null,
+    targetUids = [],
+    url = '/',
+    authorName = 'Sistema IFPJJ',
+    authorUid = null,
+  },
+) {
+  const uniqueTargetUids = [...new Set((targetUids || []).filter(Boolean))];
+  const expiresAt = admin.firestore.Timestamp.fromMillis(
+    Date.now() + MURAL_NOTICE_TTL_MS,
+  );
+  await db.collection('muralNotices').add({
+    title: String(title || '').trim(),
+    body: String(body || '').trim(),
+    category: String(category || 'announcement'),
+    scope: String(scope || 'all'),
+    poloId: poloId || null,
+    poloName: poloName || null,
+    targetUid: targetUid || null,
+    targetUids: uniqueTargetUids,
+    url: String(url || '/'),
+    authorName: String(authorName || 'Sistema IFPJJ'),
+    authorUid: authorUid || null,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    expiresAt,
+  });
 }
 
 /**
+ * CRON a cada 6 horas: remove fisicamente do Firestore avisos do mural com mais de 72h,
+ * mantendo o banco limpo e reduzindo tráfego de leituras.
+ */
+exports.cleanupExpiredMuralNoticesCron = onSchedule(
+  {
+    schedule: '0 */6 * * *',
+    timeZone: 'America/Sao_Paulo',
+    region: REGION,
+    maxInstances: 1,
+  },
+  async () => {
+    const db = admin.firestore();
+    const cutoffTs = admin.firestore.Timestamp.fromMillis(
+      Date.now() - MURAL_NOTICE_TTL_MS,
+    );
+    const expiredSnap = await db
+      .collection('muralNotices')
+      .where('createdAt', '<', cutoffTs)
+      .limit(500)
+      .get();
+
+    if (expiredSnap.empty) return;
+
+    for (let i = 0; i < expiredSnap.docs.length; i += 400) {
+      const batch = db.batch();
+      for (const docSnap of expiredSnap.docs.slice(i, i + 400)) {
+        batch.delete(docSnap.ref);
+      }
+      await batch.commit();
+    }
+  },
+);
+
+/**
  * Tenta registrar uma chave idempotente em notificationLogs/{logId} via create().
- * Retorna false se já existir (evita disparos duplicados no mesmo dia/estágio).
+ * Retorna false se já existir (evita disparos duplicados).
  */
 async function claimNotificationLog(db, logId, metadata = {}) {
   try {
@@ -100,7 +148,10 @@ async function claimNotificationLog(db, logId, metadata = {}) {
  * Envia notificação Web Push (FCM) para uma lista de UIDs respeitando preferências por categoria
  * e removendo automaticamente tokens inválidos/expirados da coleção pushTokens.
  */
-async function sendPushToUids(db, { uids, category, title, body, url = '/', tag = 'ifpjj' }) {
+async function sendPushToUids(
+  db,
+  { uids, category, title, body, url = '/', tag = 'ifpjj', highPriority = false },
+) {
   const uniqueUids = [...new Set((uids || []).filter(Boolean))];
   if (uniqueUids.length === 0) {
     return { sentCount: 0, failedCount: 0, removedTokens: 0, tokenCount: 0 };
@@ -136,6 +187,7 @@ async function sendPushToUids(db, { uids, category, title, body, url = '/', tag 
     }
   }
 
+  const urgent = highPriority || category === 'payment' || category === 'announcement';
   let sentCount = 0;
   let failedCount = 0;
   const invalidRefs = [];
@@ -156,7 +208,7 @@ async function sendPushToUids(db, { uids, category, title, body, url = '/', tag 
       },
       webpush: {
         headers: {
-          Urgency: category === 'payment' ? 'high' : 'normal',
+          Urgency: urgent ? 'high' : 'normal',
           TTL: '3600',
         },
         notification: {
@@ -166,7 +218,7 @@ async function sendPushToUids(db, { uids, category, title, body, url = '/', tag 
           badge: '/icons/icon-192x192.png',
           tag,
           renotify: true,
-          requireInteraction: category === 'payment',
+          requireInteraction: urgent,
           data: { url, category },
         },
         fcmOptions: {
@@ -204,18 +256,20 @@ async function sendPushToUids(db, { uids, category, title, body, url = '/', tag 
 }
 
 /**
- * Exclui permanentemente um usuário do Cloud Firestore (students, beltHistory, attendances,
- * payments, subscriptions, users, referências em polos), cancela assinatura MP se ativa,
- * E exclui do Firebase Authentication.
+ * Exclui permanentemente um usuário (e todos os seus registros) do Cloud Firestore
+ * e do Firebase Authentication — buscando por UID, studentId e e-mail para liberar
+ * inclusive o e-mail para um eventual novo cadastro sem deixar conta em standby.
  */
 exports.deleteUserPermanently = onCall(
-  { region: REGION, cors: true, maxInstances: 10, secrets: [MP_ACCESS_TOKEN] },
+  { region: REGION, cors: true, maxInstances: 10 },
   async (request) => {
     const callerInfo = await getCallerProfile(request);
-    const { targetUid, studentId } = request.data || {};
+    const { targetUid, studentId, email } = request.data || {};
+    const rawEmail = typeof email === 'string' ? email.trim() : '';
+    const normalizedEmail = rawEmail.toLowerCase();
 
-    if (!targetUid && !studentId) {
-      throw new HttpsError('invalid-argument', 'Informe targetUid ou studentId.');
+    if (!targetUid && !studentId && !normalizedEmail) {
+      throw new HttpsError('invalid-argument', 'Informe targetUid, studentId ou email.');
     }
 
     if (!callerInfo.isDeveloper && !callerInfo.isAdmin && !callerInfo.isProfessor) {
@@ -225,41 +279,137 @@ exports.deleteUserPermanently = onCall(
     const db = admin.firestore();
     const caller = callerInfo.data;
 
-    let resolvedStudentDoc = null;
-    if (studentId) {
-      const sSnap = await db.collection('students').doc(studentId).get();
-      if (sSnap.exists) resolvedStudentDoc = sSnap;
+    const studentDocsMap = new Map();
+    const userDocsMap = new Map();
+    const uidSet = new Set();
+    const emailSet = new Set();
+
+    const trackStudentDoc = (snap) => {
+      if (!snap || !snap.exists) return;
+      studentDocsMap.set(snap.id, snap);
+      const data = snap.data() || {};
+      if (data.uid) uidSet.add(String(data.uid));
+      const em = String(data.email || '').trim().toLowerCase();
+      if (em) emailSet.add(em);
+    };
+
+    const trackUserDoc = (snap) => {
+      if (!snap || !snap.exists) return;
+      userDocsMap.set(snap.id, snap);
+      uidSet.add(snap.id);
+      const data = snap.data() || {};
+      const em = String(data.email || '').trim().toLowerCase();
+      if (em) emailSet.add(em);
+    };
+
+    if (normalizedEmail) {
+      emailSet.add(normalizedEmail);
     }
 
-    const resolvedUid =
-      targetUid ||
-      (resolvedStudentDoc && resolvedStudentDoc.data().uid) ||
-      (resolvedStudentDoc ? resolvedStudentDoc.id : null);
+    if (studentId) {
+      const sSnap = await db.collection('students').doc(String(studentId)).get();
+      trackStudentDoc(sSnap);
+      const uByStudentId = await db.collection('users').doc(String(studentId)).get();
+      trackUserDoc(uByStudentId);
+    }
 
-    if (!resolvedStudentDoc && resolvedUid) {
-      const byId = await db.collection('students').doc(resolvedUid).get();
-      if (byId.exists) {
-        resolvedStudentDoc = byId;
-      } else {
-        const byUid = await db
-          .collection('students')
-          .where('uid', '==', resolvedUid)
-          .limit(1)
-          .get();
-        if (!byUid.empty) resolvedStudentDoc = byUid.docs[0];
+    if (targetUid) {
+      const cleanUid = String(targetUid);
+      uidSet.add(cleanUid);
+      const [uSnap, sByDocSnap, sByUidSnap] = await Promise.all([
+        db.collection('users').doc(cleanUid).get(),
+        db.collection('students').doc(cleanUid).get(),
+        db.collection('students').where('uid', '==', cleanUid).get(),
+      ]);
+      trackUserDoc(uSnap);
+      trackStudentDoc(sByDocSnap);
+      sByUidSnap.docs.forEach(trackStudentDoc);
+    }
+
+    // Busca em Firestore e no Firebase Auth por qualquer e-mail associado (mesmo em pré-cadastro ou conta separada)
+    const authUidsToDelete = new Set();
+    const inspectedEmails = new Set();
+    const emailQueue = Array.from(emailSet);
+
+    while (emailQueue.length > 0) {
+      const em = emailQueue.shift();
+      if (!em || inspectedEmails.has(em)) continue;
+      inspectedEmails.add(em);
+
+      const [usersByEmail, studentsByEmail] = await Promise.all([
+        db.collection('users').where('email', '==', em).get(),
+        db.collection('students').where('email', '==', em).get(),
+      ]);
+
+      usersByEmail.docs.forEach((d) => {
+        const beforeCount = emailSet.size;
+        trackUserDoc(d);
+        if (emailSet.size > beforeCount) {
+          for (const candidate of emailSet) {
+            if (!inspectedEmails.has(candidate)) emailQueue.push(candidate);
+          }
+        }
+      });
+
+      studentsByEmail.docs.forEach((d) => {
+        const beforeCount = emailSet.size;
+        trackStudentDoc(d);
+        if (emailSet.size > beforeCount) {
+          for (const candidate of emailSet) {
+            if (!inspectedEmails.has(candidate)) emailQueue.push(candidate);
+          }
+        }
+      });
+
+      try {
+        const authRecord = await admin.auth().getUserByEmail(em);
+        if (authRecord && authRecord.uid) {
+          authUidsToDelete.add(authRecord.uid);
+          uidSet.add(authRecord.uid);
+        }
+      } catch (err) {
+        if (!err || err.code !== 'auth/user-not-found') {
+          throw new HttpsError(
+            'internal',
+            'Erro ao localizar e-mail da conta no Firebase Auth.',
+          );
+        }
       }
     }
 
-    const targetUserSnap = resolvedUid
-      ? await db.collection('users').doc(resolvedUid).get()
-      : null;
-    const targetUser =
-      targetUserSnap && targetUserSnap.exists ? targetUserSnap.data() : null;
+    // Garante que qualquer UID encontrado pelo Auth também carregue eventuais docs vinculados em users/students
+    for (const uid of Array.from(uidSet)) {
+      if (!userDocsMap.has(uid)) {
+        const uSnap = await db.collection('users').doc(uid).get();
+        trackUserDoc(uSnap);
+      }
+      if (!studentDocsMap.has(uid)) {
+        const sSnap = await db.collection('students').doc(uid).get();
+        trackStudentDoc(sSnap);
+      }
+      const sByUidSnap = await db.collection('students').where('uid', '==', uid).get();
+      sByUidSnap.docs.forEach(trackStudentDoc);
 
-    if (targetUser) {
+      if (!authUidsToDelete.has(uid)) {
+        try {
+          const authRecord = await admin.auth().getUser(uid);
+          if (authRecord && authRecord.uid) {
+            authUidsToDelete.add(authRecord.uid);
+          }
+        } catch (err) {
+          if (!err || err.code !== 'auth/user-not-found') {
+            throw new HttpsError('internal', 'Erro ao verificar usuário no Firebase Auth.');
+          }
+        }
+      }
+    }
+
+    // Verificações de hierarquia e permissão antes de qualquer exclusão
+    for (const uSnap of userDocsMap.values()) {
+      const targetUser = uSnap.data() || {};
       if (
         targetUser.role === 'developer' ||
-        (targetUser.email || '').toLowerCase() === DEVELOPER_EMAIL
+        String(targetUser.email || '').trim().toLowerCase() === DEVELOPER_EMAIL
       ) {
         throw new HttpsError('permission-denied', 'O desenvolvedor não pode ser excluído.');
       }
@@ -277,28 +427,29 @@ exports.deleteUserPermanently = onCall(
       }
     }
 
-    if (callerInfo.isProfessor && resolvedStudentDoc) {
-      const sPoloId = resolvedStudentDoc.data().poloId || '';
-      const profPolos = Array.isArray(caller.poloIds) ? caller.poloIds : [];
-      if (sPoloId !== '' && !profPolos.includes(sPoloId)) {
-        throw new HttpsError(
-          'permission-denied',
-          'Você só pode excluir alunos do seu polo ou sem polo.',
-        );
+    for (const em of inspectedEmails) {
+      if (em === DEVELOPER_EMAIL) {
+        throw new HttpsError('permission-denied', 'O desenvolvedor não pode ser excluído.');
       }
     }
 
-    // Cancelar assinatura no Mercado Pago (best-effort) antes de apagar registros
-    const subCandidateId = resolvedUid || (resolvedStudentDoc ? resolvedStudentDoc.id : null);
-    if (subCandidateId) {
-      try {
-        const subSnap = await db.collection('subscriptions').doc(subCandidateId).get();
-        const mpToken = MP_ACCESS_TOKEN.value();
-        if (subSnap.exists && subSnap.data().mpPreapprovalId && mpToken) {
-          await mp.cancelPreapproval(mpToken, subSnap.data().mpPreapprovalId);
+    if (callerInfo.isProfessor) {
+      const profPolos = Array.isArray(caller.poloIds) ? caller.poloIds : [];
+      for (const sSnap of studentDocsMap.values()) {
+        const sData = sSnap.data() || {};
+        if (sData.memberRole && sData.memberRole !== 'aluno') {
+          throw new HttpsError(
+            'permission-denied',
+            'Professores só podem excluir alunos.',
+          );
         }
-      } catch (err) {
-        console.warn('Falha ao cancelar preapproval no MP durante exclusão:', err.message);
+        const sPoloId = sData.poloId || '';
+        if (sPoloId !== '' && !profPolos.includes(sPoloId)) {
+          throw new HttpsError(
+            'permission-denied',
+            'Você só pode excluir alunos do seu polo ou sem polo.',
+          );
+        }
       }
     }
 
@@ -311,68 +462,90 @@ exports.deleteUserPermanently = onCall(
       }
     };
 
-    if (resolvedStudentDoc) {
-      const sId = resolvedStudentDoc.id;
-      const sData = resolvedStudentDoc.data();
+    const poloStudentDecrements = new Map();
 
-      const beltSnap = await db.collection('students').doc(sId).collection('beltHistory').get();
+    for (const [sId, sSnap] of studentDocsMap.entries()) {
+      const sData = sSnap.data() || {};
+      const [beltSnap, attSnap, reqSnap, paySnap] = await Promise.all([
+        db.collection('students').doc(sId).collection('beltHistory').get(),
+        db.collection('attendances').where('studentId', '==', sId).get(),
+        db.collection('checkInRequests').where('studentId', '==', sId).get(),
+        db.collection('payments').where('studentId', '==', sId).get(),
+      ]);
       beltSnap.docs.forEach((d) => pushRef(d.ref));
-
-      const attSnap = await db.collection('attendances').where('studentId', '==', sId).get();
       attSnap.docs.forEach((d) => pushRef(d.ref));
-
-      const reqSnap = await db.collection('checkInRequests').where('studentId', '==', sId).get();
       reqSnap.docs.forEach((d) => pushRef(d.ref));
-
-      const paySnap = await db.collection('payments').where('studentId', '==', sId).get();
       paySnap.docs.forEach((d) => pushRef(d.ref));
+      pushRef(sSnap.ref);
 
-      pushRef(resolvedStudentDoc.ref);
-
-      if (sData.status === 'ativo' && sData.poloId) {
-        const poloRef = db.collection('polos').doc(sData.poloId);
-        const poloSnap = await poloRef.get();
-        if (poloSnap.exists) {
-          await poloRef.update({
-            activeStudentsCount: admin.firestore.FieldValue.increment(-1),
-          });
-        }
+      const isStaffOnlyMember = ['professor', 'admin', 'developer'].includes(sData.memberRole);
+      if (sData.status === 'ativo' && !isStaffOnlyMember && sData.poloId) {
+        poloStudentDecrements.set(
+          sData.poloId,
+          (poloStudentDecrements.get(sData.poloId) || 0) + 1,
+        );
       }
     }
 
-    if (resolvedUid) {
-      const payByPayer = await db.collection('payments').where('payerUid', '==', resolvedUid).get();
-      payByPayer.docs.forEach((d) => pushRef(d.ref));
-
-      const pushTokensSnap = await db
-        .collection('pushTokens')
-        .where('uid', '==', resolvedUid)
-        .get();
-      pushTokensSnap.docs.forEach((d) => pushRef(d.ref));
-
-      const subDoc = await db.collection('subscriptions').doc(resolvedUid).get();
-      if (subDoc.exists) pushRef(subDoc.ref);
-    }
-
-    if (resolvedUid && targetUser && Array.isArray(targetUser.poloIds) && targetUser.poloIds.length > 0) {
-      for (const poloId of targetUser.poloIds) {
-        const poloRef = db.collection('polos').doc(poloId);
-        const poloSnap = await poloRef.get();
-        if (!poloSnap.exists) continue;
-        const pData = poloSnap.data();
-        const summaries = Array.isArray(pData.professorSummaries)
-          ? pData.professorSummaries.filter((s) => s.uid !== resolvedUid)
-          : [];
+    for (const [poloId, decrementBy] of poloStudentDecrements.entries()) {
+      const poloRef = db.collection('polos').doc(poloId);
+      const poloSnap = await poloRef.get();
+      if (poloSnap.exists) {
+        const currentCount = Number(poloSnap.data().activeStudentsCount || 0);
         await poloRef.update({
-          professorIds: admin.firestore.FieldValue.arrayRemove(resolvedUid),
-          monitorIds: admin.firestore.FieldValue.arrayRemove(resolvedUid),
-          professorSummaries: summaries,
+          activeStudentsCount: Math.max(0, currentCount - decrementBy),
         });
       }
     }
 
-    if (targetUserSnap && targetUserSnap.exists) {
-      pushRef(targetUserSnap.ref);
+    for (const uid of uidSet) {
+      const [
+        attByUid,
+        reqByUid,
+        payByStudentUid,
+        payByPayer,
+        pushTokensSnap,
+        muralUserNotices,
+        subDoc,
+      ] = await Promise.all([
+        db.collection('attendances').where('studentId', '==', uid).get(),
+        db.collection('checkInRequests').where('studentId', '==', uid).get(),
+        db.collection('payments').where('studentId', '==', uid).get(),
+        db.collection('payments').where('payerUid', '==', uid).get(),
+        db.collection('pushTokens').where('uid', '==', uid).get(),
+        db.collection('muralNotices').where('targetUid', '==', uid).get(),
+        db.collection('subscriptions').doc(uid).get(),
+      ]);
+
+      attByUid.docs.forEach((d) => pushRef(d.ref));
+      reqByUid.docs.forEach((d) => pushRef(d.ref));
+      payByStudentUid.docs.forEach((d) => pushRef(d.ref));
+      payByPayer.docs.forEach((d) => pushRef(d.ref));
+      pushTokensSnap.docs.forEach((d) => pushRef(d.ref));
+      muralUserNotices.docs.forEach((d) => pushRef(d.ref));
+      if (subDoc.exists) pushRef(subDoc.ref);
+
+      const uSnap = userDocsMap.get(uid);
+      if (uSnap && uSnap.exists) {
+        const targetUser = uSnap.data() || {};
+        if (Array.isArray(targetUser.poloIds) && targetUser.poloIds.length > 0) {
+          for (const poloId of targetUser.poloIds) {
+            const poloRef = db.collection('polos').doc(poloId);
+            const poloSnap = await poloRef.get();
+            if (!poloSnap.exists) continue;
+            const pData = poloSnap.data() || {};
+            const summaries = Array.isArray(pData.professorSummaries)
+              ? pData.professorSummaries.filter((s) => s.uid !== uid)
+              : [];
+            await poloRef.update({
+              professorIds: admin.firestore.FieldValue.arrayRemove(uid),
+              monitorIds: admin.firestore.FieldValue.arrayRemove(uid),
+              professorSummaries: summaries,
+            });
+          }
+        }
+        pushRef(uSnap.ref);
+      }
     }
 
     for (let i = 0; i < refsToDelete.length; i += 400) {
@@ -384,694 +557,29 @@ exports.deleteUserPermanently = onCall(
       await batch.commit();
     }
 
-    let authDeleted = false;
-    if (resolvedUid) {
+    for (const authUid of authUidsToDelete) {
       try {
-        await admin.auth().deleteUser(resolvedUid);
-        authDeleted = true;
+        await admin.auth().revokeRefreshTokens(authUid).catch(() => {});
+        await admin.auth().deleteUser(authUid);
       } catch (err) {
-        if (err && err.code === 'auth/user-not-found') {
-          authDeleted = true;
-        } else {
-          throw new HttpsError('internal', 'Erro ao excluir conta do Firebase Auth.');
+        if (!err || err.code !== 'auth/user-not-found') {
+          throw new HttpsError(
+            'internal',
+            'Erro ao excluir conta e e-mail do Firebase Auth.',
+          );
         }
       }
     }
 
-    return { deleted: true, authDeleted };
-  },
-);
-
-/**
- * Verifica se MP_ACCESS_TOKEN e MP_WEBHOOK_SECRET estão configurados e válidos.
- */
-exports.checkMercadoPagoStatus = onCall(
-  { region: REGION, cors: true, maxInstances: 5, secrets: [MP_ACCESS_TOKEN, MP_WEBHOOK_SECRET] },
-  async (request) => {
-    const caller = await getCallerProfile(request);
-    if (!caller.isAdmin) {
-      throw new HttpsError('permission-denied', 'Acesso restrito ao Administrador.');
-    }
-
-    const accessToken = MP_ACCESS_TOKEN.value();
-    const webhookSecret = MP_WEBHOOK_SECRET.value();
-    const hasAccessToken = Boolean(accessToken);
-    const hasWebhookSecret = Boolean(webhookSecret);
-
-    if (!hasAccessToken) {
-      return {
-        connected: false,
-        hasAccessToken,
-        hasWebhookSecret,
-        error: 'Segredo MP_ACCESS_TOKEN ainda não configurado no Firebase Secret Manager.',
-      };
-    }
-
-    try {
-      const me = await mp.getConnectedAccountInfo(accessToken);
-      return {
-        connected: true,
-        hasAccessToken,
-        hasWebhookSecret,
-        accountEmail: me.email || null,
-        accountId: me.id || null,
-        liveMode: !String(accessToken).startsWith('TEST-'),
-      };
-    } catch (err) {
-      return {
-        connected: false,
-        hasAccessToken,
-        hasWebhookSecret,
-        error: err.message || 'Falha ao consultar conta Mercado Pago.',
-      };
-    }
-  },
-);
-
-/**
- * Cria assinatura recorrente no cartão (Preapproval) com cobrança todo dia 5.
- * Se o membro entrou a partir do dia 16, o start_date é agendado para o mês seguinte.
- */
-exports.createCardSubscription = onCall(
-  { region: REGION, cors: true, maxInstances: 10, secrets: [MP_ACCESS_TOKEN] },
-  async (request) => {
-    const caller = await getCallerProfile(request);
-    if (!isPayingRole(caller.data.role)) {
-      throw new HttpsError('failed-precondition', 'Conta de Administrador é isenta.');
-    }
-
-    const accessToken = MP_ACCESS_TOKEN.value();
-    if (!accessToken) {
-      throw new HttpsError(
-        'failed-precondition',
-        'Gateway Mercado Pago ainda não conectado pelo Administrador.',
-      );
-    }
-
-    const db = admin.firestore();
-    const { planId, backUrl } = request.data || {};
-    if (!planId) {
-      throw new HttpsError('invalid-argument', 'Informe o plano desejado.');
-    }
-
-    const [planSnap, settingsSnap, member] = await Promise.all([
-      db.collection('plans').doc(planId).get(),
-      db.collection('billingSettings').doc('default').get(),
-      resolveMemberContext(db, caller.uid),
-    ]);
-
-    if (!planSnap.exists || planSnap.data().active !== true) {
-      throw new HttpsError('not-found', 'Plano não encontrado ou inativo.');
-    }
-
-    const settings = settingsSnap.exists ? settingsSnap.data() : {};
-    if (settings.allowRecurringCard === false) {
-      throw new HttpsError('failed-precondition', 'Assinatura via cartão desabilitada.');
-    }
-
-    const plan = planSnap.data();
-    const dueDay = Number(settings.dueDay || BILLING_DUE_DAY);
-    const graceDay = Number(settings.graceUntilDay || BILLING_GRACE_UNTIL_DAY);
-    const { yyyyMm, day } = getBrasiliaDateParts();
-
-    let startDateIso;
-    if (day > graceDay && !member.userData.accessValidUntil) {
-      const nextMonth = getNextMonthString(yyyyMm);
-      startDateIso = `${getMonthDueDate(nextMonth, dueDay)}T09:00:00.000-03:00`;
-    }
-
-    const poloId =
-      (member.studentData && member.studentData.poloId) ||
-      (Array.isArray(member.userData.poloIds) && member.userData.poloIds[0]) ||
-      'matriz';
-
-    const preapproval = await mp.createPreapproval({
-      accessToken,
-      reason: `${plan.name} — IFPJJ`,
-      externalReference: `${caller.uid}__${planSnap.id}`,
-      payerEmail: member.userData.email || caller.email,
-      amount: Number(plan.amount),
-      frequency: Number(plan.frequency || 1),
-      frequencyType: 'months',
-      billingDay: dueDay,
-      startDateIso,
-      backUrl: backUrl || 'https://ifpjj-jiujitsu-rede.web.app/minha-mensalidade',
-    });
-
-    const subPayload = {
-      payerKey: caller.uid,
-      payerUid: caller.uid,
-      studentId: member.studentRef ? member.studentRef.id : null,
-      payerRole: member.userData.role,
-      payerName: (member.studentData && member.studentData.fullName) || member.userData.name,
-      poloId,
-      planId: planSnap.id,
-      planNameSnapshot: plan.name,
-      amount: Number(plan.amount),
-      billingMode: 'mp_recorrente',
-      status: 'aguardando_adesao',
-      dueDay,
-      mpPreapprovalId: preapproval.id,
-      mpInitPoint: preapproval.init_point || null,
-      mpPayerEmail: member.userData.email || caller.email,
-      failedAttempts: 0,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    };
-
-    const batch = db.batch();
-    batch.set(db.collection('subscriptions').doc(caller.uid), subPayload, { merge: true });
-    batch.update(member.userRef, {
-      planId: planSnap.id,
-      planName: plan.name,
-      subscriptionId: caller.uid,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-    if (member.studentRef) {
-      batch.update(member.studentRef, {
-        planId: planSnap.id,
-        planName: plan.name,
-        subscriptionId: caller.uid,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-    }
-    await batch.commit();
-
-    return {
-      preapprovalId: preapproval.id,
-      initPoint: preapproval.init_point,
-      status: preapproval.status,
-    };
-  },
-);
-
-/**
- * Gera Pix instantâneo no Mercado Pago para o mês de referência informado
- * (reaproveita QR Code ainda válido se já gerado para a mesma fatura e valor).
- */
-exports.createPixPayment = onCall(
-  { region: REGION, cors: true, maxInstances: 15, secrets: [MP_ACCESS_TOKEN] },
-  async (request) => {
-    const caller = await getCallerProfile(request);
-    if (!isPayingRole(caller.data.role)) {
-      throw new HttpsError('failed-precondition', 'Conta de Administrador é isenta.');
-    }
-
-    const accessToken = MP_ACCESS_TOKEN.value();
-    if (!accessToken) {
-      throw new HttpsError(
-        'failed-precondition',
-        'Gateway Mercado Pago ainda não conectado pelo Administrador.',
-      );
-    }
-
-    const db = admin.firestore();
-    const { planId, referenceMonth } = request.data || {};
-    const targetMonth = referenceMonth || getBrasiliaDateParts().yyyyMm;
-    if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
-      throw new HttpsError('invalid-argument', 'Mês de referência inválido.');
-    }
-
-    const [settingsSnap, member] = await Promise.all([
-      db.collection('billingSettings').doc('default').get(),
-      resolveMemberContext(db, caller.uid),
-    ]);
-
-    const settings = settingsSnap.exists ? settingsSnap.data() : {};
-    if (settings.allowMonthlyPix === false) {
-      throw new HttpsError('failed-precondition', 'Pagamento via Pix desabilitado.');
-    }
-
-    const resolvedPlanId = planId || member.userData.planId || settings.defaultPlanId;
-    if (!resolvedPlanId) {
-      throw new HttpsError('failed-precondition', 'Nenhum plano padrão configurado.');
-    }
-
-    const planSnap = await db.collection('plans').doc(resolvedPlanId).get();
-    if (!planSnap.exists) {
-      throw new HttpsError('not-found', 'Plano não encontrado.');
-    }
-    const plan = planSnap.data();
-
-    const paymentId = `${caller.uid}_${targetMonth}`;
-    const paymentRef = db.collection('payments').doc(paymentId);
-    const existingPaySnap = await paymentRef.get();
-
-    if (existingPaySnap.exists) {
-      const existing = existingPaySnap.data();
-      if (existing.status === 'pago') {
-        throw new HttpsError('already-exists', 'Esta mensalidade já está paga!');
-      }
-      const expDate =
-        existing.pixExpiresAt && typeof existing.pixExpiresAt.toDate === 'function'
-          ? existing.pixExpiresAt.toDate()
-          : null;
-      if (
-        existing.pixCopyPaste &&
-        existing.pixQrCodeBase64 &&
-        expDate &&
-        expDate.getTime() > Date.now() + 60_000 &&
-        Number(existing.amount) === Number(plan.amount)
-      ) {
-        return {
-          paymentId,
-          mpPaymentId: existing.mpPaymentId,
-          qrCodeBase64: existing.pixQrCodeBase64,
-          copyPaste: existing.pixCopyPaste,
-          expiresAtIso: expDate.toISOString(),
-          status: existing.status,
-          reused: true,
-        };
-      }
-    }
-
-    const poloId =
-      (member.studentData && member.studentData.poloId) ||
-      (Array.isArray(member.userData.poloIds) && member.userData.poloIds[0]) ||
-      'matriz';
-    const payerName =
-      (member.studentData && member.studentData.fullName) || member.userData.name;
-    const dueDay = Number(settings.dueDay || BILLING_DUE_DAY);
-    const graceDay = Number(settings.graceUntilDay || BILLING_GRACE_UNTIL_DAY);
-
-    const projectId = process.env.GCLOUD_PROJECT || 'ifpjj-jiujitsu-rede';
-    const notificationUrl = `https://${REGION}-${projectId}.cloudfunctions.net/mercadoPagoWebhook`;
-
-    const mpPix = await mp.createPixPayment({
-      accessToken,
-      amount: Number(plan.amount),
-      description: `${plan.name} (${targetMonth}) — IFPJJ`,
-      externalReference: `${caller.uid}__${targetMonth}__${planSnap.id}`,
-      payerEmail: member.userData.email || caller.email,
-      payerName,
-      notificationUrl,
-    });
-
-    const txData = (mpPix.point_of_interaction && mpPix.point_of_interaction.transaction_data) || {};
-    const expiresAtIso = mpPix.date_of_expiration || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-    await paymentRef.set(
-      {
-        studentId: member.studentRef ? member.studentRef.id : caller.uid,
-        studentUid: caller.uid,
-        studentName: payerName,
-        payerKey: caller.uid,
-        payerUid: caller.uid,
-        payerRole: member.userData.role,
-        poloId,
-        referenceMonth: targetMonth,
-        amount: Number(plan.amount),
-        dueDate: getMonthDueDate(targetMonth, dueDay),
-        graceEndDate: getMonthGraceEndDateString(targetMonth, graceDay),
-        paidAt: null,
-        status: existingPaySnap.exists ? existingPaySnap.data().status : 'pendente',
-        method: 'pix',
-        source: 'mercadopago_pix',
-        planId: planSnap.id,
-        planNameSnapshot: plan.name,
-        mpPaymentId: String(mpPix.id),
-        mpStatus: mpPix.status || 'pending',
-        mpStatusDetail: mpPix.status_detail || null,
-        pixQrCodeBase64: txData.qr_code_base64 || null,
-        pixCopyPaste: txData.qr_code || null,
-        pixExpiresAt: admin.firestore.Timestamp.fromDate(new Date(expiresAtIso)),
-        checkoutUrl: txData.ticket_url || null,
-        cashSettlementStatus: 'nao_aplicavel',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
-
-    return {
-      paymentId,
-      mpPaymentId: String(mpPix.id),
-      qrCodeBase64: txData.qr_code_base64 || '',
-      copyPaste: txData.qr_code || '',
-      expiresAtIso,
-      status: mpPix.status || 'pending',
-      reused: false,
-    };
-  },
-);
-
-/**
- * Cancela assinatura recorrente no Mercado Pago (próprio membro, Admin/Dev ou Professor do polo).
- */
-exports.cancelMemberSubscription = onCall(
-  { region: REGION, cors: true, maxInstances: 10, secrets: [MP_ACCESS_TOKEN] },
-  async (request) => {
-    const caller = await getCallerProfile(request);
-    const { targetUid, reason } = request.data || {};
-    const uidToCancel = targetUid || caller.uid;
-
-    const db = admin.firestore();
-    const targetSnap = await db.collection('users').doc(uidToCancel).get();
-    const targetData = targetSnap.exists ? targetSnap.data() : null;
-
-    if (uidToCancel !== caller.uid && !caller.isAdmin) {
-      if (!caller.isProfessor || !targetData) {
-        throw new HttpsError('permission-denied', 'Sem permissão para cancelar assinatura.');
-      }
-      if (targetData.role !== 'aluno' && targetData.role !== 'monitor') {
-        throw new HttpsError(
-          'permission-denied',
-          'Professores só podem cancelar assinaturas de alunos ou monitores do seu polo.',
-        );
-      }
-      const callerPolos = Array.isArray(caller.data.poloIds) ? caller.data.poloIds : [];
-      const targetPolos = Array.isArray(targetData.poloIds) ? targetData.poloIds : [];
-      const sharesPolo = targetPolos.some((p) => callerPolos.includes(p));
-      if (!sharesPolo) {
-        throw new HttpsError('permission-denied', 'Membro fora do seu polo.');
-      }
-    }
-
-    const subRef = db.collection('subscriptions').doc(uidToCancel);
-    const subSnap = await subRef.get();
-    if (!subSnap.exists) {
-      return { cancelled: false, mpCancelled: false };
-    }
-
-    const sub = subSnap.data();
-    let mpCancelled = false;
-    const accessToken = MP_ACCESS_TOKEN.value();
-    if (sub.mpPreapprovalId && accessToken) {
-      try {
-        await mp.cancelPreapproval(accessToken, sub.mpPreapprovalId);
-        mpCancelled = true;
-      } catch (err) {
-        console.warn('Erro ao cancelar assinatura no Mercado Pago:', err.message);
-      }
-    }
-
-    await subRef.update({
-      status: 'cancelada',
-      billingMode: 'mp_mensal_pix',
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-
-    await db.collection('auditLogs').add({
-      action: 'subscription_cancelled',
-      actorUid: caller.uid,
-      actorName: caller.data.name,
-      actorRole: caller.data.role,
-      targetUid: uidToCancel,
-      targetName: (targetData && targetData.name) || sub.payerName || null,
-      reason: reason || null,
-      details: { mpPreapprovalId: sub.mpPreapprovalId || null, mpCancelled },
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-
-    return { cancelled: true, mpCancelled };
-  },
-);
-
-async function applyMercadoPagoPaymentUpdate(db, mpPayment) {
-  const mpPaymentId = String(mpPayment.id);
-  const extRef = String(mpPayment.external_reference || '');
-  const parts = extRef.split('__');
-  const payerUidFromRef = parts[0] || null;
-  const monthFromRef = parts[1] && /^\d{4}-\d{2}$/.test(parts[1]) ? parts[1] : null;
-  const planIdFromRef = parts[2] || null;
-
-  let paymentRef = null;
-  let paymentSnap = null;
-
-  const byMpId = await db
-    .collection('payments')
-    .where('mpPaymentId', '==', mpPaymentId)
-    .limit(1)
-    .get();
-
-  if (!byMpId.empty) {
-    paymentSnap = byMpId.docs[0];
-    paymentRef = paymentSnap.ref;
-  } else if (payerUidFromRef && monthFromRef) {
-    paymentRef = db.collection('payments').doc(`${payerUidFromRef}_${monthFromRef}`);
-    paymentSnap = await paymentRef.get();
-  } else if (payerUidFromRef) {
-    const fallbackMonth = getBrasiliaDateParts().yyyyMm;
-    paymentRef = db.collection('payments').doc(`${payerUidFromRef}_${fallbackMonth}`);
-    paymentSnap = await paymentRef.get();
-  }
-
-  if (!paymentRef) return { handled: false, reason: 'no_reference' };
-
-  const payerUid =
-    (paymentSnap && paymentSnap.exists && (paymentSnap.data().payerUid || paymentSnap.data().studentUid)) ||
-    payerUidFromRef;
-  const referenceMonth =
-    (paymentSnap && paymentSnap.exists && paymentSnap.data().referenceMonth) ||
-    monthFromRef ||
-    getBrasiliaDateParts().yyyyMm;
-
-  const settingsSnap = await db.collection('billingSettings').doc('default').get();
-  const graceDay =
-    (settingsSnap.exists && Number(settingsSnap.data().graceUntilDay)) || BILLING_GRACE_UNTIL_DAY;
-
-  const mpStatus = String(mpPayment.status || '');
-  const { grossAmount, feeAmount, netAmount } = mp.extractFeeAndNetAmount(mpPayment);
-  const method =
-    mpPayment.payment_method_id === 'pix'
-      ? 'pix'
-      : mpPayment.payment_method_id === 'account_money'
-        ? 'saldo_mp'
-        : 'cartao';
-  const source = method === 'pix' ? 'mercadopago_pix' : 'mercadopago_recorrente';
-
-  const member = payerUid ? await resolveMemberContext(db, payerUid).catch(() => null) : null;
-  const eventKey = `payment_${mpPaymentId}_${mpStatus}`;
-  let appliedStatus = null;
-
-  await db.runTransaction(async (tx) => {
-    const eventRef = db.collection('webhookEvents').doc(eventKey);
-    const eventSnap = await tx.get(eventRef);
-    if (eventSnap.exists) return;
-
-    tx.set(eventRef, {
-      mpPaymentId,
-      mpStatus,
-      processedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-
-    if (mpStatus === 'approved') {
-      appliedStatus = 'approved';
-      const accessDate = computeAccessValidUntilForPaidMonth(referenceMonth, graceDay);
-      const accessTs = admin.firestore.Timestamp.fromDate(accessDate);
-      const todayStr = getBrasiliaDateParts().yyyyMmDd;
-
-      const basePaymentUpdate = {
-        status: 'pago',
-        paidAt: todayStr,
-        method,
-        source,
-        mpPaymentId,
-        mpStatus,
-        mpStatusDetail: mpPayment.status_detail || null,
-        mpFeeAmount: feeAmount,
-        netAmount,
-        amount: grossAmount || (paymentSnap && paymentSnap.exists ? paymentSnap.data().amount : 0),
-        confirmedBy: 'webhook_mp',
-        cashSettlementStatus: 'nao_aplicavel',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      };
-
-      if (paymentSnap && paymentSnap.exists) {
-        tx.update(paymentRef, basePaymentUpdate);
-      } else if (member) {
-        const poloId =
-          (member.studentData && member.studentData.poloId) ||
-          (Array.isArray(member.userData.poloIds) && member.userData.poloIds[0]) ||
-          'matriz';
-        tx.set(paymentRef, {
-          ...basePaymentUpdate,
-          studentId: member.studentRef ? member.studentRef.id : member.uid,
-          studentUid: member.uid,
-          studentName: (member.studentData && member.studentData.fullName) || member.userData.name,
-          payerKey: member.uid,
-          payerUid: member.uid,
-          payerRole: member.userData.role,
-          poloId,
-          referenceMonth,
-          dueDate: getMonthDueDate(referenceMonth, BILLING_DUE_DAY),
-          graceEndDate: getMonthGraceEndDateString(referenceMonth, graceDay),
-          planId: planIdFromRef || member.userData.planId || null,
-        });
-      }
-
-      if (member) {
-        const memberUpdates = {
-          paymentStatus: 'pago',
-          billingMode: method === 'pix' ? 'mp_mensal_pix' : 'mp_recorrente',
-          accessValidUntil: accessTs,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        };
-        tx.update(member.userRef, memberUpdates);
-        if (member.studentRef) {
-          tx.update(member.studentRef, memberUpdates);
-        }
-      }
-    } else if (mpStatus === 'refunded' || mpStatus === 'charged_back') {
-      appliedStatus = mpStatus;
-      if (paymentSnap && paymentSnap.exists) {
-        tx.update(paymentRef, {
-          status: 'estornado',
-          mpPaymentId,
-          mpStatus,
-          mpStatusDetail: mpPayment.status_detail || null,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-      }
-      if (member) {
-        const revokeTs = admin.firestore.Timestamp.fromDate(new Date(Date.now() - 1000));
-        tx.update(member.userRef, {
-          paymentStatus: 'estornado',
-          accessValidUntil: revokeTs,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-        if (member.studentRef) {
-          tx.update(member.studentRef, {
-            paymentStatus: 'estornado',
-            accessValidUntil: revokeTs,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-        }
-      }
-    } else if (paymentSnap && paymentSnap.exists) {
-      tx.update(paymentRef, {
-        mpPaymentId,
-        mpStatus,
-        mpStatusDetail: mpPayment.status_detail || null,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-    }
-  });
-
-  if (member && appliedStatus === 'approved') {
-    try {
-      await sendPushToUids(db, {
-        uids: [member.uid],
-        category: 'payment',
-        title: 'Pagamento confirmado!',
-        body: `Sua mensalidade de ${formatMonthPtBr(referenceMonth)} foi confirmada. Bom treino no tatame!`,
-        url: '/minha-mensalidade',
-        tag: `payment-confirmed-${referenceMonth}`,
-      });
-    } catch (err) {
-      console.warn('Falha ao enviar push de confirmação de pagamento:', err.message);
-    }
-  } else if (member && (appliedStatus === 'refunded' || appliedStatus === 'charged_back')) {
-    try {
-      await sendPushToUids(db, {
-        uids: [member.uid],
-        category: 'payment',
-        title: 'Mensalidade estornada — acesso suspenso',
-        body: `O pagamento de ${formatMonthPtBr(referenceMonth)} foi estornado. Acesse "Minha Mensalidade" para regularizar.`,
-        url: '/minha-mensalidade',
-        tag: `payment-refunded-${referenceMonth}`,
-      });
-    } catch (err) {
-      console.warn('Falha ao enviar push de estorno:', err.message);
-    }
-  }
-
-  return { handled: true, mpPaymentId, mpStatus };
-}
-
-/**
- * Webhook HTTP oficial do Mercado Pago.
- * Valida HMAC-SHA256 (`x-signature`), consulta o recurso oficial na API do MP e aplica transação idempotente.
- */
-exports.mercadoPagoWebhook = onRequest(
-  {
-    region: REGION,
-    maxInstances: 10,
-    secrets: [MP_ACCESS_TOKEN, MP_WEBHOOK_SECRET],
-  },
-  async (req, res) => {
-    if (req.method !== 'POST') {
-      res.status(405).send('Method Not Allowed');
-      return;
-    }
-
-    const secret = MP_WEBHOOK_SECRET.value();
-    const accessToken = MP_ACCESS_TOKEN.value();
-    if (!secret || !accessToken) {
-      res.status(503).json({ error: 'Mercado Pago secrets not configured' });
-      return;
-    }
-
-    const dataId =
-      (req.body && req.body.data && req.body.data.id) ||
-      req.query['data.id'] ||
-      req.query.id ||
-      '';
-
-    const valid = verifyMercadoPagoSignature({
-      xSignatureHeader: req.headers['x-signature'],
-      xRequestId: req.headers['x-request-id'],
-      dataId,
-      secret,
-    });
-
-    if (!valid) {
-      res.status(401).json({ error: 'Invalid signature' });
-      return;
-    }
-
-    const eventType = String((req.body && req.body.type) || req.query.topic || '');
-    const db = admin.firestore();
-
-    try {
-      if (eventType === 'payment' && dataId) {
-        const mpPayment = await mp.getPayment(accessToken, dataId);
-        const result = await applyMercadoPagoPaymentUpdate(db, mpPayment);
-        res.status(200).json({ ok: true, ...result });
-        return;
-      }
-
-      if (
-        (eventType === 'subscription_preapproval' || eventType === 'preapproval') &&
-        dataId
-      ) {
-        const pre = await mp.getPreapproval(accessToken, dataId);
-        const payerUid = String(pre.external_reference || '').split('__')[0];
-        if (payerUid) {
-          const statusMap = {
-            authorized: 'ativa',
-            paused: 'pausada',
-            cancelled: 'cancelada',
-            pending: 'aguardando_adesao',
-          };
-          await db
-            .collection('subscriptions')
-            .doc(payerUid)
-            .set(
-              {
-                status: statusMap[pre.status] || 'aguardando_adesao',
-                mpPreapprovalId: pre.id,
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            );
-        }
-        res.status(200).json({ ok: true, preapprovalStatus: pre.status });
-        return;
-      }
-
-      res.status(200).json({ ok: true, ignored: true, eventType });
-    } catch (err) {
-      console.error('Erro no webhook Mercado Pago:', err);
-      res.status(500).json({ error: 'Webhook processing error' });
-    }
+    return { deleted: true, authDeleted: true };
   },
 );
 
 /**
  * CRON diário às 00:05 BRT:
  * - No dia 1º: arquiva mensalidades anteriores em aberto como `dispensado_inativo`
- *   e gera as faturas do novo mês para todos os pagantes ativos (exceto entradas dia 16+).
- * - A partir do dia 6: marca faturas `pendente` vencidas como `atrasado`.
+ *   e gera as faturas do novo mês para pagantes ativos, respeitando polos isentos e valores por polo.
+ * - A partir do dia seguinte ao vencimento: marca faturas `pendente` como `atrasado`.
  */
 exports.dailyBillingCron = onSchedule(
   {
@@ -1086,10 +594,8 @@ exports.dailyBillingCron = onSchedule(
     const settingsSnap = await db.collection('billingSettings').doc('default').get();
     const settings = settingsSnap.exists ? settingsSnap.data() : {};
     const dueDay = Number(settings.dueDay || BILLING_DUE_DAY);
-    const graceDay = Number(settings.graceUntilDay || BILLING_GRACE_UNTIL_DAY);
 
     if (day === 1) {
-      // 1. Arquivar faturas de meses anteriores em aberto (membro parado não acumula dívida)
       const staleSnap = await db
         .collection('payments')
         .where('status', 'in', ['pendente', 'atrasado'])
@@ -1107,16 +613,18 @@ exports.dailyBillingCron = onSchedule(
         await batch.commit();
       }
 
-      // 2. Gerar faturas do mês atual para todos os pagantes ativos
-      const [plansSnap, usersSnap, studentsSnap, monthPaysSnap] = await Promise.all([
+      const [plansSnap, polosSnap, usersSnap, studentsSnap, monthPaysSnap] = await Promise.all([
         db.collection('plans').get(),
+        db.collection('polos').get(),
         db.collection('users').where('active', '==', true).get(),
         db.collection('students').where('status', '==', 'ativo').get(),
         db.collection('payments').where('referenceMonth', '==', yyyyMm).get(),
       ]);
 
       const plans = plansSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const poloById = new Map(polosSnap.docs.map((d) => [d.id, d.data()]));
       const defaultPlan = plans.find((p) => p.isDefault) || plans[0];
+
       if (defaultPlan) {
         const planMap = new Map(plans.map((p) => [p.id, p]));
         const existingIds = new Set(monthPaysSnap.docs.map((d) => d.id));
@@ -1144,8 +652,17 @@ exports.dailyBillingCron = onSchedule(
           if (existingIds.has(payId)) continue;
 
           const linked = studentByUid.get(uDoc.id);
-          const chosenPlan = (u.planId && planMap.get(u.planId)) || defaultPlan;
+          if (linked && linked.billingExempt === true) continue;
+
           const poloId = (linked && linked.poloId) || (u.poloIds && u.poloIds[0]) || 'matriz';
+          const polo = poloById.get(poloId);
+          if (polo && polo.isBillingExempt === true) continue;
+
+          const chosenPlan = (u.planId && planMap.get(u.planId)) || defaultPlan;
+          const amount =
+            polo && Number(polo.monthlyFee) > 0
+              ? Number(polo.monthlyFee)
+              : Number(chosenPlan.amount);
 
           batch.set(db.collection('payments').doc(payId), {
             studentId: linked ? linked.id : uDoc.id,
@@ -1156,13 +673,13 @@ exports.dailyBillingCron = onSchedule(
             payerRole: u.role,
             poloId,
             referenceMonth: yyyyMm,
-            amount: Number(chosenPlan.amount),
+            amount,
             dueDate: getMonthDueDate(yyyyMm, dueDay),
-            graceEndDate: getMonthGraceEndDateString(yyyyMm, graceDay),
+            graceEndDate: getMonthGraceEndDateString(yyyyMm, BILLING_GRACE_UNTIL_DAY),
             paidAt: null,
             status: 'pendente',
             method: null,
-            source: 'mercadopago_pix',
+            source: 'manual',
             planId: chosenPlan.id,
             planNameSnapshot: chosenPlan.name,
             cashSettlementStatus: 'nao_aplicavel',
@@ -1226,50 +743,7 @@ exports.dailyBillingCron = onSchedule(
 );
 
 /**
- * CRON de backup a cada 6h para reconciliar pagamentos Pix/Cartão pendentes no Mercado Pago
- * caso algum webhook tenha sido perdido por instabilidade de rede.
- */
-exports.reconcilePendingPaymentsCron = onSchedule(
-  {
-    schedule: '0 */6 * * *',
-    timeZone: 'America/Sao_Paulo',
-    region: REGION,
-    maxInstances: 1,
-    secrets: [MP_ACCESS_TOKEN],
-  },
-  async () => {
-    const accessToken = MP_ACCESS_TOKEN.value();
-    if (!accessToken) return;
-
-    const db = admin.firestore();
-    const { yyyyMm } = getBrasiliaDateParts();
-    const snap = await db
-      .collection('payments')
-      .where('referenceMonth', '==', yyyyMm)
-      .where('status', 'in', ['pendente', 'atrasado'])
-      .get();
-
-    for (const docSnap of snap.docs) {
-      const data = docSnap.data();
-      if (!data.mpPaymentId) continue;
-      try {
-        const mpPayment = await mp.getPayment(accessToken, data.mpPaymentId);
-        if (mpPayment && mpPayment.status && mpPayment.status !== data.mpStatus) {
-          await applyMercadoPagoPaymentUpdate(db, mpPayment);
-        }
-      } catch (err) {
-        console.warn(`Reconciliação falhou para ${docSnap.id}:`, err.message);
-      }
-    }
-  },
-);
-
-/**
- * CRON diário às 09:00 BRT para notificações push de pagamento e bloqueio:
- * - Dia do vencimento (dia 5): lembrete de pagamento
- * - Início da carência (dia 6): mensalidade em aberto
- * - Pré-bloqueio (dia 13 e dia 15): alerta antes de bloquear
- * - Bloqueio (dia 16): aviso de acesso bloqueado (ou mensalidade em atraso)
+ * CRON diário às 09:00 BRT para lembrete de pagamento (vencimento no dia e no dia seguinte, sem bloqueio).
  */
 exports.paymentNotificationsCron = onSchedule(
   {
@@ -1286,16 +760,18 @@ exports.paymentNotificationsCron = onSchedule(
     const settingsSnap = await db.collection('billingSettings').doc('default').get();
     const settings = settingsSnap.exists ? settingsSnap.data() : {};
     const dueDay = Number(settings.dueDay || BILLING_DUE_DAY);
-    const graceDay = Number(settings.graceUntilDay || BILLING_GRACE_UNTIL_DAY);
 
-    const stage = getPaymentNotificationStage(day, dueDay, graceDay);
+    const stage = getPaymentNotificationStage(day, dueDay);
     if (!stage) return;
 
-    const [usersSnap, studentsSnap, paymentsSnap] = await Promise.all([
+    const [usersSnap, studentsSnap, paymentsSnap, polosSnap] = await Promise.all([
       db.collection('users').where('active', '==', true).get(),
       db.collection('students').get(),
       db.collection('payments').where('referenceMonth', '==', yyyyMm).get(),
+      db.collection('polos').get(),
     ]);
+
+    const poloById = new Map(polosSnap.docs.map((d) => [d.id, d.data()]));
 
     const studentByUid = new Map();
     for (const sDoc of studentsSnap.docs) {
@@ -1323,12 +799,16 @@ exports.paymentNotificationsCron = onSchedule(
       const user = uDoc.data();
       const student = studentByUid.get(uid) || null;
       const payment = paymentByUid.get(uid) || null;
+      const poloId =
+        (student && student.poloId) || (Array.isArray(user.poloIds) && user.poloIds[0]) || '';
+      const polo = poloId ? poloById.get(poloId) || null : null;
 
       const notification = evaluatePaymentNotificationForMember({
         uid,
         user,
         student,
         payment,
+        polo,
         settings,
         now,
       });
@@ -1345,16 +825,137 @@ exports.paymentNotificationsCron = onSchedule(
       if (!claimed) continue;
 
       try {
-        await sendPushToUids(db, {
-          uids: [uid],
-          category: 'payment',
-          title: notification.title,
-          body: notification.body,
-          url: notification.url,
-          tag: notification.tag,
-        });
+        await Promise.all([
+          saveMuralNotice(db, {
+            title: notification.title,
+            body: notification.body,
+            category: 'payment',
+            scope: 'user',
+            poloId: poloId || null,
+            poloName: polo && polo.name ? String(polo.name) : null,
+            targetUid: uid,
+            targetUids: [uid],
+            url: notification.url,
+            authorName: 'Financeiro IFPJJ',
+          }),
+          sendPushToUids(db, {
+            uids: [uid],
+            category: 'payment',
+            title: notification.title,
+            body: notification.body,
+            url: notification.url,
+            tag: notification.tag,
+          }),
+        ]);
       } catch (err) {
         console.warn(`Falha ao enviar push financeiro para ${uid}:`, err.message);
+      }
+    }
+  },
+);
+
+/**
+ * CRON matinal diário às 07:00 BRT para avisar alunos quando for dia de aula no seu polo
+ * (ignora aulas que já estiverem canceladas para a data de hoje).
+ */
+exports.dailyClassDayNotificationsCron = onSchedule(
+  {
+    schedule: '0 7 * * *',
+    timeZone: 'America/Sao_Paulo',
+    region: REGION,
+    maxInstances: 1,
+  },
+  async () => {
+    const db = admin.firestore();
+    const now = new Date();
+    const { dayOfWeek, yyyyMmDd } = getBrasiliaDateTimeParts(now);
+
+    const schedulesSnap = await db
+      .collection('classSchedules')
+      .where('active', '==', true)
+      .where('daysOfWeek', 'array-contains', dayOfWeek)
+      .get();
+
+    if (schedulesSnap.empty) return;
+
+    const byPolo = new Map();
+    for (const docSnap of schedulesSnap.docs) {
+      const sch = { id: docSnap.id, ...docSnap.data() };
+      if (!sch.poloId) continue;
+      if (sch.cancelledDates && sch.cancelledDates[yyyyMmDd]) continue;
+      if (!byPolo.has(sch.poloId)) {
+        byPolo.set(sch.poloId, []);
+      }
+      byPolo.get(sch.poloId).push(sch);
+    }
+
+    for (const [poloId, poloSchedules] of byPolo.entries()) {
+      const logKey = `classday_${poloId}_${yyyyMmDd}`;
+      const claimed = await claimNotificationLog(db, logKey, {
+        type: 'schedule_day',
+        poloId,
+        date: yyyyMmDd,
+      });
+      if (!claimed) continue;
+
+      const [poloSnap, studentsSnap, staffSnap] = await Promise.all([
+        db.collection('polos').doc(poloId).get(),
+        db
+          .collection('students')
+          .where('poloId', '==', poloId)
+          .where('status', '==', 'ativo')
+          .get(),
+        db.collection('users').where('active', '==', true).get(),
+      ]);
+
+      if (studentsSnap.empty) continue;
+      const poloName = poloSnap.exists ? String(poloSnap.data().name || '') : '';
+      const content = buildDailyClassDayNotificationContent({
+        poloId,
+        poloName,
+        schedules: poloSchedules,
+        date: yyyyMmDd,
+      });
+      if (!content) continue;
+
+      const studentUids = studentsSnap.docs
+        .map((sDoc) => sDoc.data().uid || sDoc.id)
+        .filter(Boolean);
+
+      if (studentUids.length === 0) continue;
+
+      const muralTargetSet = new Set(studentUids);
+      staffSnap.docs.forEach((uDoc) => {
+        const polosArr = Array.isArray(uDoc.data().poloIds) ? uDoc.data().poloIds : [];
+        if (polosArr.includes(poloId)) {
+          muralTargetSet.add(uDoc.id);
+        }
+      });
+
+      try {
+        await Promise.all([
+          saveMuralNotice(db, {
+            title: content.title,
+            body: content.body,
+            category: 'schedule_day',
+            scope: 'polo',
+            poloId,
+            poloName: poloName || null,
+            targetUids: Array.from(muralTargetSet),
+            url: content.url,
+            authorName: poloName ? `Horários • ${poloName}` : 'Horários IFPJJ',
+          }),
+          sendPushToUids(db, {
+            uids: studentUids,
+            category: 'schedule',
+            title: content.title,
+            body: content.body,
+            url: content.url,
+            tag: content.tag,
+          }),
+        ]);
+      } catch (err) {
+        console.warn(`Falha ao enviar push matinal de dia de aula (${poloId}):`, err.message);
       }
     }
   },
@@ -1364,6 +965,7 @@ exports.paymentNotificationsCron = onSchedule(
  * CRON a cada 5 minutos para avisar alunos cadastrados no polo nos horários de treino:
  * - 30 minutos antes do início da aula (abertura da janela de check-in)
  * - No início da aula (apenas para quem ainda não fez check-in no dia)
+ * Ignora aulas canceladas para a data de hoje (`cancelledDates[yyyyMmDd]`).
  */
 exports.classScheduleNotificationsCron = onSchedule(
   {
@@ -1469,14 +1071,27 @@ exports.classScheduleNotificationsCron = onSchedule(
       });
 
       try {
-        await sendPushToUids(db, {
-          uids: targetUids,
-          category: 'schedule',
-          title: content.title,
-          body: content.body,
-          url: content.url,
-          tag: content.tag,
-        });
+        await Promise.all([
+          saveMuralNotice(db, {
+            title: content.title,
+            body: content.body,
+            category: 'schedule_reminder',
+            scope: 'polo',
+            poloId,
+            poloName: poloName || null,
+            targetUids,
+            url: content.url,
+            authorName: schedule.professorName || 'Horários IFPJJ',
+          }),
+          sendPushToUids(db, {
+            uids: targetUids,
+            category: 'schedule',
+            title: content.title,
+            body: content.body,
+            url: content.url,
+            tag: content.tag,
+          }),
+        ]);
       } catch (err) {
         console.warn(
           `Falha ao enviar push de horário (${schedule.id} / ${stage}):`,
@@ -1484,6 +1099,427 @@ exports.classScheduleNotificationsCron = onSchedule(
         );
       }
     }
+  },
+);
+
+/**
+ * Trigger Firestore: sempre que uma aula do dia for cancelada em `classSchedules/{scheduleId}`,
+ * envia notificação push imediata aos alunos ativos do polo.
+ */
+exports.onClassScheduleCancelled = onDocumentUpdated(
+  {
+    document: 'classSchedules/{scheduleId}',
+    region: REGION,
+  },
+  async (event) => {
+    if (!event.data) return;
+
+    const before = event.data.before.data() || {};
+    const after = event.data.after.data() || {};
+    const poloId = after.poloId;
+    if (!poloId) return;
+
+    const beforeCancelled =
+      before.cancelledDates && typeof before.cancelledDates === 'object'
+        ? before.cancelledDates
+        : {};
+    const afterCancelled =
+      after.cancelledDates && typeof after.cancelledDates === 'object'
+        ? after.cancelledDates
+        : {};
+
+    const { yyyyMmDd } = getBrasiliaDateTimeParts(new Date());
+    const newlyCancelledDates = Object.keys(afterCancelled).filter(
+      (dateKey) => !beforeCancelled[dateKey] && dateKey >= yyyyMmDd,
+    );
+
+    if (newlyCancelledDates.length === 0) return;
+
+    const db = admin.firestore();
+    const claimed = await claimNotificationLog(db, `cancel_evt_${event.id}`, {
+      type: 'schedule_cancelled',
+      scheduleId: event.params.scheduleId,
+      poloId,
+      dates: newlyCancelledDates,
+    });
+    if (!claimed) return;
+
+    const [poloSnap, studentsSnap, staffSnap] = await Promise.all([
+      db.collection('polos').doc(poloId).get(),
+      db
+        .collection('students')
+        .where('poloId', '==', poloId)
+        .where('status', '==', 'ativo')
+        .get(),
+      db.collection('users').where('active', '==', true).get(),
+    ]);
+
+    const poloName = poloSnap.exists ? String(poloSnap.data().name || '') : '';
+    const pushTargetUids = studentsSnap.docs
+      .map((sDoc) => sDoc.data().uid || sDoc.id)
+      .filter(Boolean);
+
+    const muralTargetSet = new Set(pushTargetUids);
+    staffSnap.docs.forEach((uDoc) => {
+      const polosArr = Array.isArray(uDoc.data().poloIds) ? uDoc.data().poloIds : [];
+      if (polosArr.includes(poloId)) {
+        muralTargetSet.add(uDoc.id);
+      }
+    });
+    const muralTargetUids = Array.from(muralTargetSet);
+
+    if (muralTargetUids.length === 0 && pushTargetUids.length === 0) return;
+
+    for (const dateKey of newlyCancelledDates) {
+      const cancellation = afterCancelled[dateKey] || {};
+      const content = buildCancelledScheduleNotificationContent({
+        schedule: { id: event.params.scheduleId, ...after },
+        poloName,
+        date: dateKey,
+        cancellation,
+      });
+
+      try {
+        await Promise.all([
+          saveMuralNotice(db, {
+            title: content.title,
+            body: content.body,
+            category: 'schedule_cancelled',
+            scope: 'polo',
+            poloId,
+            poloName: poloName || null,
+            targetUids: muralTargetUids,
+            url: content.url,
+            authorName:
+              cancellation.cancelledByName || after.professorName || 'Professor',
+            authorUid: cancellation.cancelledBy || null,
+          }),
+          pushTargetUids.length > 0
+            ? sendPushToUids(db, {
+                uids: pushTargetUids,
+                category: 'schedule',
+                title: content.title,
+                body: content.body,
+                url: content.url,
+                tag: content.tag,
+                highPriority: true,
+              })
+            : Promise.resolve(),
+        ]);
+      } catch (err) {
+        console.warn(
+          `Falha ao enviar push de cancelamento (${event.params.scheduleId} / ${dateKey}):`,
+          err.message,
+        );
+      }
+    }
+  },
+);
+
+/**
+ * Permite que Administrador/Desenvolvedor enviem avisos globais ou segmentados e que
+ * Professores enviem avisos apenas para o seu próprio polo ou para os próprios monitores.
+ */
+exports.sendCustomPushAnnouncement = onCall(
+  { region: REGION, cors: true, maxInstances: 10 },
+  async (request) => {
+    const caller = await getCallerProfile(request);
+    if (!caller.isAdmin && !caller.isProfessor) {
+      throw new HttpsError(
+        'permission-denied',
+        'Somente Administrador, Desenvolvedor ou Professor pode enviar avisos.',
+      );
+    }
+
+    const {
+      title,
+      body,
+      audienceType = 'all',
+      poloId = null,
+      url = '/mural',
+    } = request.data || {};
+
+    const cleanTitle = String(title || '').trim();
+    const cleanBody = String(body || '').trim();
+
+    if (cleanTitle.length < 3 || cleanTitle.length > 80) {
+      throw new HttpsError('invalid-argument', 'Título deve ter entre 3 e 80 caracteres.');
+    }
+    if (cleanBody.length < 3 || cleanBody.length > 240) {
+      throw new HttpsError('invalid-argument', 'Mensagem deve ter entre 3 e 240 caracteres.');
+    }
+    if (
+      !['all', 'students', 'professors', 'polo', 'polo_monitors', 'staff'].includes(
+        audienceType,
+      )
+    ) {
+      throw new HttpsError('invalid-argument', 'Público-alvo inválido.');
+    }
+
+    const callerPoloIds = Array.isArray(caller.data.poloIds)
+      ? caller.data.poloIds.filter(Boolean).map(String)
+      : [];
+
+    if (caller.isProfessor) {
+      if (!['polo', 'polo_monitors'].includes(audienceType)) {
+        throw new HttpsError(
+          'permission-denied',
+          'Professores só podem enviar avisos para o próprio polo ou para os próprios monitores.',
+        );
+      }
+      if (callerPoloIds.length === 0) {
+        throw new HttpsError(
+          'failed-precondition',
+          'Você não possui nenhum polo vinculado para enviar avisos.',
+        );
+      }
+      if (audienceType === 'polo' && (!poloId || !callerPoloIds.includes(String(poloId)))) {
+        throw new HttpsError(
+          'permission-denied',
+          'Você só pode enviar avisos para os polos em que é professor.',
+        );
+      }
+      if (
+        audienceType === 'polo_monitors' &&
+        poloId &&
+        !callerPoloIds.includes(String(poloId))
+      ) {
+        throw new HttpsError(
+          'permission-denied',
+          'Você só pode enviar avisos para os monitores dos seus próprios polos.',
+        );
+      }
+    }
+
+    const rawUrl = typeof url === 'string' && url.startsWith('/') ? url : '/mural';
+    const safeUrl =
+      rawUrl === '/' || rawUrl === '/aluno' || rawUrl === '/aluno/checkin'
+        ? '/mural'
+        : rawUrl;
+    const db = admin.firestore();
+
+    let poloName = null;
+    const targetMonitorPoloIds = [];
+    const poloNameById = new Map();
+
+    if (audienceType === 'polo') {
+      if (!poloId) {
+        throw new HttpsError('invalid-argument', 'Selecione o polo de destino.');
+      }
+      const poloSnap = await db.collection('polos').doc(String(poloId)).get();
+      if (!poloSnap.exists) {
+        throw new HttpsError('not-found', 'Polo selecionado não encontrado.');
+      }
+      poloName = String(poloSnap.data().name || poloId);
+      poloNameById.set(String(poloId), poloName);
+    } else if (audienceType === 'polo_monitors') {
+      if (poloId) {
+        targetMonitorPoloIds.push(String(poloId));
+      } else if (caller.isProfessor) {
+        targetMonitorPoloIds.push(...callerPoloIds);
+      } else {
+        throw new HttpsError('invalid-argument', 'Selecione o polo dos monitores.');
+      }
+
+      const poloSnaps = await Promise.all(
+        targetMonitorPoloIds.map((id) => db.collection('polos').doc(id).get()),
+      );
+      for (const snap of poloSnaps) {
+        if (!snap.exists) {
+          throw new HttpsError('not-found', 'Polo selecionado não encontrado.');
+        }
+        poloNameById.set(snap.id, String(snap.data().name || snap.id));
+      }
+      poloName =
+        targetMonitorPoloIds.length === 1
+          ? poloNameById.get(targetMonitorPoloIds[0]) || null
+          : caller.isProfessor
+            ? 'Todos os meus polos'
+            : null;
+    }
+
+    const uidSet = new Set();
+    const monitorUidsByPolo = new Map();
+    if (
+      audienceType === 'all' ||
+      audienceType === 'students' ||
+      audienceType === 'professors' ||
+      audienceType === 'staff'
+    ) {
+      const usersSnap = await db.collection('users').where('active', '==', true).get();
+      let activeStudentUids = null;
+      if (audienceType === 'students') {
+        const studentsSnap = await db.collection('students').get();
+        activeStudentUids = new Set();
+        const nonActiveUids = new Set();
+        studentsSnap.docs.forEach((sd) => {
+          const sData = sd.data() || {};
+          const sUid = sData.uid || sd.id;
+          if (sData.status === 'ativo') {
+            if (sUid) activeStudentUids.add(sUid);
+          } else if (sUid) {
+            nonActiveUids.add(sUid);
+          }
+        });
+        for (const nu of nonActiveUids) {
+          if (!activeStudentUids.has(nu)) {
+            activeStudentUids.delete(nu);
+          }
+        }
+      }
+
+      for (const d of usersSnap.docs) {
+        const u = d.data();
+        if (audienceType === 'all') {
+          uidSet.add(d.id);
+        } else if (audienceType === 'students' && u.role === 'aluno') {
+          if (!activeStudentUids || activeStudentUids.has(d.id)) {
+            uidSet.add(d.id);
+          }
+        } else if (audienceType === 'professors' && u.role === 'professor') {
+          uidSet.add(d.id);
+        } else if (
+          audienceType === 'staff' &&
+          (u.role === 'professor' || u.role === 'monitor')
+        ) {
+          uidSet.add(d.id);
+        }
+      }
+    } else if (audienceType === 'polo') {
+      const targetPoloId = String(poloId);
+      const [studentsSnap, usersSnap] = await Promise.all([
+        db
+          .collection('students')
+          .where('poloId', '==', targetPoloId)
+          .where('status', '==', 'ativo')
+          .get(),
+        db.collection('users').where('active', '==', true).get(),
+      ]);
+      const usersById = new Map(usersSnap.docs.map((d) => [d.id, d.data() || {}]));
+      studentsSnap.docs.forEach((d) => {
+        const sData = d.data() || {};
+        const uid = sData.uid || d.id;
+        if (!uid) return;
+        const memberRole = sData.memberRole || (usersById.get(uid) && usersById.get(uid).role);
+        if (memberRole === 'professor' || memberRole === 'admin') {
+          return;
+        }
+        uidSet.add(uid);
+      });
+      usersSnap.docs.forEach((d) => {
+        const poloIds = Array.isArray(d.data().poloIds) ? d.data().poloIds : [];
+        if (poloIds.includes(targetPoloId)) {
+          uidSet.add(d.id);
+        }
+      });
+    } else if (audienceType === 'polo_monitors') {
+      const targetSet = new Set(targetMonitorPoloIds);
+      const monitorsSnap = await db
+        .collection('users')
+        .where('active', '==', true)
+        .where('role', '==', 'monitor')
+        .get();
+      monitorsSnap.docs.forEach((d) => {
+        const poloIds = Array.isArray(d.data().poloIds) ? d.data().poloIds : [];
+        const matchedPolos = poloIds.filter((p) => targetSet.has(String(p)));
+        if (matchedPolos.length > 0) {
+          uidSet.add(d.id);
+          for (const matchedPoloId of matchedPolos) {
+            if (!monitorUidsByPolo.has(matchedPoloId)) {
+              monitorUidsByPolo.set(matchedPoloId, []);
+            }
+            monitorUidsByPolo.get(matchedPoloId).push(d.id);
+          }
+        }
+      });
+    }
+
+    const targetUids = Array.from(uidSet);
+    const pushResult = await sendPushToUids(db, {
+      uids: targetUids,
+      category: 'announcement',
+      title: cleanTitle,
+      body: cleanBody,
+      url: safeUrl,
+      tag: `ifpjj-broadcast-${Date.now()}`,
+      highPriority: true,
+    });
+
+    const audienceLabels = {
+      all: 'Todos os membros ativos',
+      students: 'Somente alunos',
+      professors: 'Somente professores',
+      staff: 'Professores e monitores',
+      polo: poloName ? `Polo ${poloName}` : 'Polo específico',
+      polo_monitors: poloName ? `Monitores • ${poloName}` : 'Meus monitores',
+    };
+
+    const authorName =
+      caller.data.name ||
+      caller.email ||
+      (caller.isProfessor ? 'Professor' : 'Administrador');
+
+    const muralWrites =
+      audienceType === 'polo_monitors'
+        ? targetMonitorPoloIds.map((pId) =>
+            saveMuralNotice(db, {
+              title: cleanTitle,
+              body: cleanBody,
+              category: 'announcement',
+              scope: 'polo_monitors',
+              poloId: pId,
+              poloName: poloNameById.get(pId) || poloName,
+              targetUids: monitorUidsByPolo.get(pId) || [],
+              url: safeUrl,
+              authorName,
+              authorUid: caller.uid,
+            }),
+          )
+        : [
+            saveMuralNotice(db, {
+              title: cleanTitle,
+              body: cleanBody,
+              category: 'announcement',
+              scope: audienceType,
+              poloId: audienceType === 'polo' ? String(poloId) : null,
+              poloName,
+              targetUids: audienceType === 'polo' ? targetUids : [],
+              url: safeUrl,
+              authorName,
+              authorUid: caller.uid,
+            }),
+          ];
+
+    const [broadcastRef] = await Promise.all([
+      db.collection('pushBroadcasts').add({
+        title: cleanTitle,
+        body: cleanBody,
+        audienceType,
+        audienceLabel: audienceLabels[audienceType],
+        poloId:
+          audienceType === 'polo' || (audienceType === 'polo_monitors' && poloId)
+            ? String(poloId)
+            : null,
+        poloName,
+        url: safeUrl,
+        sentByUid: caller.uid,
+        sentByName: authorName,
+        targetUsersCount: targetUids.length,
+        tokenCount: pushResult.tokenCount,
+        sentCount: pushResult.sentCount,
+        failedCount: pushResult.failedCount,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      ...muralWrites,
+    ]);
+
+    return {
+      broadcastId: broadcastRef.id,
+      targetUsersCount: targetUids.length,
+      tokenCount: pushResult.tokenCount,
+      sentCount: pushResult.sentCount,
+      failedCount: pushResult.failedCount,
+    };
   },
 );
 
@@ -1499,8 +1535,8 @@ exports.sendTestPushNotification = onCall(
       uids: [caller.uid],
       category: 'test',
       title: 'Notificações IFPJJ ativas!',
-      body: 'Você receberá avisos de mensalidade, bloqueio e horários de treino do seu polo.',
-      url: '/perfil',
+      body: 'Você receberá avisos de dias de treino, aulas canceladas e comunicados da academia.',
+      url: '/mural',
       tag: `ifpjj-test-${Date.now()}`,
     });
 

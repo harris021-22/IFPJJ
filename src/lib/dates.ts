@@ -180,6 +180,68 @@ export function formatDurationSince(dateStr: string, referenceDate = new Date())
 }
 
 /**
+ * Verifica se uma string YYYY-MM-DD representa uma data de calendário válida.
+ */
+export function isValidIsoDateString(dateStr: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(year, month - 1, day);
+  return (
+    parsed.getFullYear() === year &&
+    parsed.getMonth() === month - 1 &&
+    parsed.getDate() === day
+  );
+}
+
+/**
+ * Calcula a idade em anos completos a partir de uma data YYYY-MM-DD.
+ * Retorna null se a data for vazia, inválida ou futura.
+ */
+export function getAgeFromBirthDate(
+  birthDate: string | null | undefined,
+  referenceDate = new Date(),
+): number | null {
+  if (!birthDate || !isValidIsoDateString(birthDate)) return null;
+  const [year, month, day] = birthDate.trim().split('-').map(Number);
+  if (year < 1900) return null;
+
+  const refYear = referenceDate.getFullYear();
+  const refMonth = referenceDate.getMonth() + 1;
+  const refDay = referenceDate.getDate();
+
+  let age = refYear - year;
+  if (refMonth < month || (refMonth === month && refDay < day)) {
+    age -= 1;
+  }
+  return age >= 0 ? age : null;
+}
+
+/**
+ * Retorna true quando a pessoa tem 18 anos ou mais.
+ */
+export function isAdultFromBirthDate(
+  birthDate: string | null | undefined,
+  referenceDate = new Date(),
+): boolean {
+  const age = getAgeFromBirthDate(birthDate, referenceDate);
+  return age !== null && age >= 18;
+}
+
+/**
+ * Retorna true quando a pessoa tem menos de 18 anos (menor de idade).
+ */
+export function isMinorFromBirthDate(
+  birthDate: string | null | undefined,
+  referenceDate = new Date(),
+): boolean {
+  const age = getAgeFromBirthDate(birthDate, referenceDate);
+  return age !== null && age < 18;
+}
+
+/**
  * Gera lista ordenada de meses YYYY-MM nos últimos N meses (incluindo o atual).
  */
 export function getMonthRange(monthsCount: number, endDate = new Date()): string[] {

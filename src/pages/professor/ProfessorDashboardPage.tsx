@@ -34,7 +34,11 @@ import {
   promoteStudentBelt,
   updateStudent,
 } from '../../services/students';
-import { isStaffOnlyRole, listMonitorsByPolo } from '../../services/users';
+import {
+  isStaffOnlyRole,
+  listMonitorsByPolo,
+  listProfessorsByPolo,
+} from '../../services/users';
 import type {
   Attendance,
   BillingSettings,
@@ -151,18 +155,25 @@ export function ProfessorDashboardPage() {
     }
     setLoadingStudents(true);
     try {
-      const [poloList, noPoloList, monitorsList, devStudents, selfDoc] =
+      const activePolo = polos.find((p) => p.id === poloId) ?? selectedPolo;
+      const [poloList, noPoloList, professorsList, monitorsList, devStudents, selfDoc] =
         await Promise.all([
           listStudentsByPolo(poloId),
           canManage ? listStudentsWithoutPolo().catch(() => []) : Promise.resolve([]),
-          canManage ? listMonitorsByPolo(poloId).catch(() => []) : Promise.resolve([]),
+          listProfessorsByPolo(poloId).catch(() => []),
+          listMonitorsByPolo(poloId).catch(() => []),
           canManage ? listDeveloperStudents().catch(() => []) : Promise.resolve([]),
           userProfile
             ? getStudentByUidOrEmail(userProfile.uid, userProfile.email).catch(() => null)
             : Promise.resolve(null),
         ]);
 
-      const profIdSet = new Set(selectedPolo?.professorIds ?? []);
+      const profIdSet = new Set(activePolo?.professorIds ?? []);
+      (activePolo?.professorSummaries ?? []).forEach((s) => {
+        if (s.uid) profIdSet.add(s.uid);
+      });
+      professorsList.forEach((p) => profIdSet.add(p.uid));
+
       const isPoloMember = (s: Student) =>
         (s.memberRole === 'developer' || !isStaffOnlyRole(s.memberRole)) &&
         !profIdSet.has(s.id) &&
@@ -191,7 +202,60 @@ export function ProfessorDashboardPage() {
         });
       };
 
-      if (userProfile) {
+      const profEntries = await Promise.all(
+        professorsList.map(async (prof) => {
+          const cached = poloDocByUid.get(prof.uid);
+          if (cached) return { prof, doc: cached };
+          const remoteDoc = await getStudentByUidOrEmail(prof.uid, prof.email).catch(() => null);
+          return { prof, doc: remoteDoc };
+        }),
+      );
+      for (const { prof, doc: profDoc } of profEntries) {
+        pushTeamMember(profDoc ?? buildTeamFallback(prof, poloId), prof.role);
+      }
+
+      for (const summary of activePolo?.professorSummaries ?? []) {
+        if (!summary.uid || teamMap.has(summary.uid)) continue;
+        const summaryDoc =
+          poloDocByUid.get(summary.uid) ??
+          (await getStudentByUidOrEmail(summary.uid, undefined).catch(() => null));
+        pushTeamMember(
+          summaryDoc ??
+            buildTeamFallback(
+              {
+                uid: summary.uid,
+                name: summary.name,
+                email: '',
+                role: 'professor',
+                poloIds: [poloId],
+                active: true,
+                photoUrl: null,
+              },
+              poloId,
+            ),
+          summaryDoc?.memberRole ?? 'professor',
+        );
+      }
+
+      for (const mon of monitorsList) {
+        pushTeamMember(
+          poloDocByUid.get(mon.uid) ?? buildTeamFallback(mon, poloId),
+          'monitor',
+        );
+      }
+
+      for (const s of poloList) {
+        const uidKey = s.uid || s.id;
+        if (
+          uidKey &&
+          !teamMap.has(uidKey) &&
+          (s.memberRole === 'professor' || profIdSet.has(uidKey))
+        ) {
+          pushTeamMember(s, s.memberRole ?? 'professor');
+        }
+      }
+
+      if (userProfile && !teamMap.has(userProfile.uid)) {
         pushTeamMember(
           selfDoc ?? poloDocByUid.get(userProfile.uid) ?? buildTeamFallback(userProfile, poloId),
           userProfile.role,
@@ -199,14 +263,11 @@ export function ProfessorDashboardPage() {
       }
 
       if (canManage) {
-        for (const mon of monitorsList) {
-          pushTeamMember(
-            poloDocByUid.get(mon.uid) ?? buildTeamFallback(mon, poloId),
-            'monitor',
-          );
-        }
         for (const dev of devStudents) {
-          pushTeamMember(dev, 'developer');
+          const devKey = dev.uid || dev.id;
+          if (devKey && !teamMap.has(devKey)) {
+            pushTeamMember(dev, 'developer');
+          }
         }
       }
 
@@ -233,6 +294,20 @@ export function ProfessorDashboardPage() {
     const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
     return () => unsubBilling();
   }, []);
+
+  const poloExemptSet = useMemo(
+    () => new Set(polos.filter((p) => p.isBillingExempt).map((p) => p.id)),
+    [polos],
+  );
+  const isSelectedPoloExempt = Boolean(selectedPolo?.isBillingExempt);
+  const isMemberPoloExempt = (s: Student): boolean =>
+    Boolean(isSelectedPoloExempt || (s.poloId && poloExemptSet.has(s.poloId)));
+
+  useEffect(() => {
+    if (isSelectedPoloExempt && (quickFilter === 'pagos' || quickFilter === 'nao_pagos')) {
+      setQuickFilter('ativos');
+    }
+  }, [isSelectedPoloExempt, quickFilter]);
 
   useEffect(() => {
     if (!selectedPoloId) {
@@ -380,17 +455,23 @@ export function ProfessorDashboardPage() {
   const handleDelete = async (student: Student) => {
     if (
       !window.confirm(
-        `Excluir PERMANENTEMENTE "${student.fullName}" e todos os seus dados (presenças, graduações, pagamentos e perfil) do banco de dados? Esta ação não pode ser desfeita.`,
+        `Excluir PERMANENTEMENTE "${student.fullName}" (${student.email || 'sem e-mail'}) e todos os seus dados (presenças, graduações, pagamentos, conta e e-mail)? Esta ação não pode ser desfeita.`,
       )
     ) {
       return;
     }
     try {
-      await deleteStudent(student);
-      showToast('Aluno excluído permanentemente.', 'success');
+      const res = await deleteStudent(student);
+      showToast(
+        res.authDeleted
+          ? 'Aluno, conta e e-mail excluídos permanentemente!'
+          : 'Aluno excluído do banco de dados.',
+        'success',
+      );
       await loadStudents(selectedPoloId);
-    } catch {
-      showToast('Erro ao excluir aluno.', 'error');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg || 'Erro ao excluir aluno.', 'error');
     }
   };
 
@@ -400,7 +481,9 @@ export function ProfessorDashboardPage() {
       subtitle={
         isMonitor
           ? 'Visão auxiliar do monitor — presença e acompanhamento de alunos'
-          : 'Acompanhe ativos, inativos, mensalidades e graduações do seu polo'
+          : isSelectedPoloExempt
+            ? 'Acompanhe ativos, inativos, presenças e graduações do seu polo'
+            : 'Acompanhe ativos, inativos, mensalidades e graduações do seu polo'
       }
       polos={polos}
       selectedPoloId={selectedPoloId}
@@ -508,13 +591,21 @@ export function ProfessorDashboardPage() {
           ) : null}
 
           {/* Contadores e Filtros Rápidos */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-7">
+          <div
+            className={`grid grid-cols-2 gap-2.5 sm:grid-cols-3 ${
+              isSelectedPoloExempt ? 'lg:grid-cols-5' : 'lg:grid-cols-7'
+            }`}
+          >
             {(
               [
                 { key: 'ativos', label: 'Ativos', count: counts.ativos },
                 { key: 'inativos', label: 'Inativos', count: counts.inativos },
-                { key: 'pagos', label: 'Pagaram', count: counts.pagos },
-                { key: 'nao_pagos', label: 'Não Pagaram', count: counts.nao_pagos },
+                ...(!isSelectedPoloExempt
+                  ? ([
+                      { key: 'pagos', label: 'Pagaram', count: counts.pagos },
+                      { key: 'nao_pagos', label: 'Não Pagaram', count: counts.nao_pagos },
+                    ] as const)
+                  : []),
                 { key: 'equipe', label: 'Equipe', count: counts.equipe },
                 ...(canManage
                   ? ([{ key: 'sem_polo', label: 'Sem Polo', count: counts.sem_polo }] as const)
@@ -585,7 +676,9 @@ export function ProfessorDashboardPage() {
             />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-              <CompactStudentDotLegend />
+              {!isSelectedPoloExempt && filtered.some((s) => !isMemberPoloExempt(s)) ? (
+                <CompactStudentDotLegend />
+              ) : null}
               <ul className="divide-y divide-slate-100 md:hidden">
                 {filtered.map((s) => {
                   const missingPolo =
@@ -604,6 +697,8 @@ export function ProfessorDashboardPage() {
                       student={s}
                       billingSettings={billingSettings}
                       isPresentToday={isPresentToday}
+                      showRoleBadge={quickFilter === 'equipe'}
+                      hidePaymentStatus={isMemberPoloExempt(s)}
                       canLaunchAttendance={canLaunchAttendance}
                       onLaunchAttendance={() => setManualAttendanceStudent(s)}
                       onOpenDetail={() => setDetailStudent(s)}
@@ -632,7 +727,9 @@ export function ProfessorDashboardPage() {
                       <th className="px-4 py-3">Graduação</th>
                       <th className="px-4 py-3">Frequência</th>
                       <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Mensalidade</th>
+                      {!isSelectedPoloExempt ? (
+                        <th className="px-4 py-3">Mensalidade</th>
+                      ) : null}
                       <th className="px-5 py-3 text-right">Ações</th>
                     </tr>
                   </thead>
@@ -707,9 +804,17 @@ export function ProfessorDashboardPage() {
                           <td className="px-4 py-3.5">
                             <StudentStatusBadge status={s.status} />
                           </td>
-                          <td className="px-4 py-3.5">
-                            <PaymentStatusBadge status={s.paymentStatus} />
-                          </td>
+                          {!isSelectedPoloExempt ? (
+                            <td className="px-4 py-3.5">
+                              {isMemberPoloExempt(s) ? (
+                                <span className="text-xs font-medium text-slate-400">
+                                  Polo gratuito
+                                </span>
+                              ) : (
+                                <PaymentStatusBadge status={s.paymentStatus} />
+                              )}
+                            </td>
+                          ) : null}
                           <td className="px-5 py-3.5 text-right">
                             <div className="flex justify-end gap-2">
                               {canManage && missingPolo ? (
@@ -766,46 +871,71 @@ export function ProfessorDashboardPage() {
         onSubmitValues={handleFormSubmit}
       />
 
-      <StudentDetailModal
-        open={Boolean(detailStudent)}
-        onClose={() => setDetailStudent(null)}
-        student={detailStudent}
-        polos={polos}
-        defaultPoloId={selectedPoloId}
-        memberRole={detailStudent?.memberRole ?? null}
-        poloName={detailStudent?.poloId ? selectedPolo?.name ?? '' : 'Sem polo vinculado'}
-        canManage={
-          canManage &&
-          (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
-        }
-        canManageFinance={canManage && detailStudent?.memberRole !== 'developer'}
-        canManageAttendance={canStaffManageStudentAttendance(userProfile, detailStudent, {
-          targetRole: detailStudent?.memberRole ?? 'aluno',
-          fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
-        })}
-        onAttendanceChanged={applyStudentCounters}
-        onEdit={
-          canManage &&
-          (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
-            ? (s) => {
-                setEditingStudent(s);
-                setFormOpen(true);
-              }
-            : undefined
-        }
-        onPromote={canManage ? (s) => setPromoteStudent(s) : undefined}
-        onQuickPay={
-          canManage && detailStudent?.memberRole !== 'developer'
-            ? (s) => setPayStudent(s)
-            : undefined
-        }
-        onDelete={
-          canManage &&
-          (detailStudent?.memberRole !== 'developer' || userProfile?.role === 'developer')
-            ? handleDelete
-            : undefined
-        }
-      />
+      {(() => {
+        const detailTargetRole = detailStudent?.memberRole ?? 'aluno';
+        const isDetailSelf = Boolean(
+          detailStudent &&
+            userProfile &&
+            (detailStudent.uid === userProfile.uid || detailStudent.id === userProfile.uid),
+        );
+        const isDevTarget = detailTargetRole === 'developer';
+        const canManageDetailTarget =
+          userProfile?.role === 'developer'
+            ? true
+            : userProfile?.role === 'admin'
+              ? !isDevTarget
+              : canManage &&
+                (detailTargetRole === 'aluno' ||
+                  detailTargetRole === 'monitor' ||
+                  isDetailSelf);
+        const canPromoteDetailTarget =
+          userProfile?.role === 'developer' || userProfile?.role === 'admin'
+            ? true
+            : canManage &&
+              (detailTargetRole === 'aluno' ||
+                detailTargetRole === 'monitor' ||
+                isDetailSelf ||
+                isDevTarget);
+
+        return (
+          <StudentDetailModal
+            open={Boolean(detailStudent)}
+            onClose={() => setDetailStudent(null)}
+            student={detailStudent}
+            polos={polos}
+            defaultPoloId={selectedPoloId}
+            isPoloExempt={
+              detailStudent ? isMemberPoloExempt(detailStudent) : isSelectedPoloExempt
+            }
+            memberRole={detailStudent?.memberRole ?? null}
+            poloName={detailStudent?.poloId ? selectedPolo?.name ?? '' : 'Sem polo vinculado'}
+            canManage={canManageDetailTarget}
+            canManageFinance={
+              userProfile?.role === 'admin' || userProfile?.role === 'developer'
+            }
+            canManageAttendance={canStaffManageStudentAttendance(userProfile, detailStudent, {
+              targetRole: detailTargetRole,
+              fallbackPoloIds: selectedPoloId ? [selectedPoloId] : [],
+            })}
+            onAttendanceChanged={applyStudentCounters}
+            onEdit={
+              canManageDetailTarget
+                ? (s) => {
+                    setEditingStudent(s);
+                    setFormOpen(true);
+                  }
+                : undefined
+            }
+            onPromote={canPromoteDetailTarget ? (s) => setPromoteStudent(s) : undefined}
+            onQuickPay={
+              userProfile?.role === 'admin' || userProfile?.role === 'developer'
+                ? (s) => setPayStudent(s)
+                : undefined
+            }
+            onDelete={canManageDetailTarget && !isDetailSelf ? handleDelete : undefined}
+          />
+        );
+      })()}
 
       <BeltPromotionModal
         open={Boolean(promoteStudent)}

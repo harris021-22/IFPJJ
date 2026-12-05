@@ -13,13 +13,17 @@ import {
   Scale,
   Send,
   ShieldAlert,
-  Trash2,
   UserCircle,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePushNotifications } from '../../contexts/PushNotificationsContext';
 import { compressAvatarImage } from '../../lib/avatar';
-import { formatDateBR, formatDurationSince } from '../../lib/dates';
+import {
+  formatDateBR,
+  formatDurationSince,
+  isAdultFromBirthDate,
+  isMinorFromBirthDate,
+} from '../../lib/dates';
 import {
   studentSelfProfileSchema,
   type StudentSelfProfileFormValues,
@@ -34,7 +38,7 @@ import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 export function StudentProfilePage() {
-  const { userProfile, studentProfile, refreshStudentProfile } = useAuth();
+  const { userProfile, studentProfile, isPoloBillingExempt, refreshStudentProfile } = useAuth();
   const {
     supported: pushSupported,
     vapidConfigured,
@@ -58,6 +62,7 @@ export function StudentProfilePage() {
   );
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [savingStaffPhoto, setSavingStaffPhoto] = useState(false);
+  const [staffPhotoError, setStaffPhotoError] = useState<string | null>(null);
 
   const activeStudent = studentProfile ?? linkedStudent;
 
@@ -86,10 +91,13 @@ export function StudentProfilePage() {
     handleSubmit,
     reset,
     watch,
+    setValue,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<StudentSelfProfileFormValues>({
     resolver: zodResolver(studentSelfProfileSchema),
     defaultValues: {
+      photoUrl: activeStudent?.photoUrl ?? userProfile?.photoUrl ?? '',
       phone: activeStudent?.phone ?? '',
       birthDate: activeStudent?.birthDate ?? '',
       emergencyContact: activeStudent?.emergencyContact ?? '',
@@ -107,8 +115,12 @@ export function StudentProfilePage() {
   useEffect(() => {
     const resolvedPhoto = activeStudent?.photoUrl ?? userProfile?.photoUrl ?? null;
     setPhotoUrl(resolvedPhoto);
+    if (resolvedPhoto) {
+      setStaffPhotoError(null);
+    }
     if (activeStudent) {
       reset({
+        photoUrl: resolvedPhoto ?? '',
         phone: activeStudent.phone ?? '',
         birthDate: activeStudent.birthDate ?? '',
         emergencyContact: activeStudent.emergencyContact ?? '',
@@ -135,6 +147,16 @@ export function StudentProfilePage() {
     reset,
   ]);
 
+  const watchedBirthDate = watch('birthDate');
+  const isMinor = isMinorFromBirthDate(watchedBirthDate);
+  const isAdult = isAdultFromBirthDate(watchedBirthDate);
+
+  useEffect(() => {
+    if (!isMinor && errors.emergencyContact) {
+      clearErrors('emergencyContact');
+    }
+  }, [isMinor, errors.emergencyContact, clearErrors]);
+
   if (!userProfile) return null;
 
   const displayName = activeStudent?.fullName || userProfile.name;
@@ -158,6 +180,8 @@ export function StudentProfilePage() {
     try {
       const compressed = await compressAvatarImage(file);
       setPhotoUrl(compressed);
+      setValue('photoUrl', compressed, { shouldValidate: true });
+      setStaffPhotoError(null);
       showToast('Foto carregada! Clique em "Salvar" para confirmar.', 'info');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao processar a imagem.';
@@ -168,6 +192,12 @@ export function StudentProfilePage() {
   };
 
   const handleSaveStudentAndUser = async (values: StudentSelfProfileFormValues) => {
+    const resolvedPhotoToSave = photoUrl?.trim() || values.photoUrl.trim();
+    if (!resolvedPhotoToSave) {
+      showToast('Escolha uma foto de perfil obrigatória para continuar.', 'error');
+      return;
+    }
+
     const weightNumber = values.weightKg.trim()
       ? Number(Number(values.weightKg.replace(',', '.')).toFixed(1))
       : null;
@@ -179,10 +209,10 @@ export function StudentProfilePage() {
     const trimmedEmergency = values.emergencyContact.trim();
 
     try {
-      await updateUserPhoto(userProfile.uid, photoUrl);
+      await updateUserPhoto(userProfile.uid, resolvedPhotoToSave);
       if (activeStudent) {
         await updateStudentSelfProfile(activeStudent.id, {
-          photoUrl,
+          photoUrl: resolvedPhotoToSave,
           weightKg: weightNumber,
           heightCm: heightNumber,
           phone: trimmedPhone,
@@ -196,7 +226,7 @@ export function StudentProfilePage() {
             prev
               ? {
                   ...prev,
-                  photoUrl,
+                  photoUrl: resolvedPhotoToSave,
                   weightKg: weightNumber,
                   heightCm: heightNumber,
                   phone: trimmedPhone,
@@ -214,9 +244,15 @@ export function StudentProfilePage() {
   };
 
   const handleSaveStaffPhotoOnly = async () => {
+    if (!photoUrl?.trim()) {
+      setStaffPhotoError('A foto de perfil é obrigatória.');
+      showToast('Escolha uma foto de perfil obrigatória para salvar.', 'error');
+      return;
+    }
     setSavingStaffPhoto(true);
     try {
-      await updateUserPhoto(userProfile.uid, photoUrl);
+      await updateUserPhoto(userProfile.uid, photoUrl.trim());
+      setStaffPhotoError(null);
       showToast('Foto de perfil atualizada com sucesso!', 'success');
     } catch {
       showToast('Erro ao salvar foto de perfil. Tente novamente.', 'error');
@@ -225,16 +261,31 @@ export function StudentProfilePage() {
     }
   };
 
+  const photoErrorMessage = activeStudent ? errors.photoUrl?.message : staffPhotoError;
+
   const photoSection = (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
+    <section
+      className={`rounded-2xl border bg-white p-5 shadow-2xs sm:p-6 ${
+        photoErrorMessage
+          ? 'border-red-300 bg-red-50/40'
+          : !photoUrl
+            ? 'border-amber-300 bg-amber-50/30'
+            : 'border-slate-200'
+      }`}
+    >
       <div className="flex flex-col items-center gap-5 sm:flex-row">
         <StudentAvatar name={displayName} photoUrl={photoUrl} size="xl" />
 
         <div className="flex-1 text-center sm:text-left">
-          <h2 className="text-base font-bold text-slate-900">Foto de Perfil</h2>
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+            <h2 className="text-base font-bold text-slate-900">Foto de Perfil *</h2>
+            <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-[#C81E1E]">
+              Obrigatória
+            </span>
+          </div>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            Sua foto aparece no menu e nas listas do sistema para facilitar a identificação pela
-            equipe e pelos alunos.
+            Sua foto é obrigatória e aparece no menu e nas listas do sistema para facilitar a
+            identificação pela equipe e pelos alunos.
           </p>
 
           <input
@@ -257,20 +308,8 @@ export function StudentProfilePage() {
                 ? 'Processando foto...'
                 : photoUrl
                   ? 'Trocar Foto'
-                  : 'Escolher Foto'}
+                  : 'Escolher / Tirar Foto'}
             </button>
-
-            {photoUrl ? (
-              <button
-                type="button"
-                disabled={processingPhoto}
-                onClick={() => setPhotoUrl(null)}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60"
-              >
-                <Trash2 className="h-4 w-4" />
-                Remover Foto
-              </button>
-            ) : null}
 
             {!activeStudent ? (
               <button
@@ -284,6 +323,14 @@ export function StudentProfilePage() {
               </button>
             ) : null}
           </div>
+
+          {photoErrorMessage ? (
+            <p className="mt-2.5 text-xs font-semibold text-[#C81E1E]">{photoErrorMessage}</p>
+          ) : !photoUrl ? (
+            <p className="mt-2.5 text-xs font-medium text-amber-800">
+              Envie uma foto sua para completar seu perfil.
+            </p>
+          ) : null}
         </div>
       </div>
     </section>
@@ -354,6 +401,7 @@ export function StudentProfilePage() {
             </section>
 
             <form onSubmit={handleSubmit(handleSaveStudentAndUser)} className="space-y-5">
+              <input type="hidden" {...register('photoUrl')} />
               {photoSection}
 
               {/* Contato e Dados Pessoais */}
@@ -415,12 +463,20 @@ export function StudentProfilePage() {
                       className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
                     >
                       <ShieldAlert className="h-3.5 w-3.5 text-slate-500" />
-                      Contato de Emergência
+                      {isMinor
+                        ? 'Contato de Emergência *'
+                        : isAdult
+                          ? 'Contato de Emergência (opcional)'
+                          : 'Contato de Emergência'}
                     </label>
                     <input
                       id="emergencyContact"
                       type="text"
-                      placeholder="Nome e telefone de um familiar ou responsável"
+                      placeholder={
+                        isMinor
+                          ? 'Nome e telefone de um familiar ou responsável'
+                          : 'Nome e telefone (opcional para maiores de 18 anos)'
+                      }
                       {...register('emergencyContact')}
                       className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400"
                     />
@@ -428,7 +484,13 @@ export function StudentProfilePage() {
                       <p className="mt-1 text-xs font-medium text-[#C81E1E]">
                         {errors.emergencyContact.message}
                       </p>
-                    ) : null}
+                    ) : (
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {isAdult
+                          ? 'Opcional para maiores de 18 anos.'
+                          : 'Obrigatório apenas para menores de 18 anos.'}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -506,15 +568,15 @@ export function StudentProfilePage() {
               <p className="font-semibold">Ficha de graduação e contato ainda não preenchida</p>
               <p className="mt-1 leading-relaxed">
                 {userProfile.role === 'admin' || userProfile.role === 'developer'
-                  ? 'Acesse Usuários & Cargos e clique em "Preencher ficha" no seu nome para cadastrar faixa, graus e telefone.'
-                  : 'Solicite ao administrador ou professor que preencha sua ficha completa (faixa, graus e contato) em Usuários & Cargos.'}
+                  ? 'Acesse Alunos & Equipe → Equipe & Cargos e clique em "Preencher ficha" no seu nome para cadastrar faixa, graus e telefone.'
+                  : 'Solicite ao administrador ou professor que preencha sua ficha completa (faixa, graus e contato) em Equipe & Cargos.'}
               </p>
               {userProfile.role === 'admin' || userProfile.role === 'developer' ? (
                 <Link
-                  to="/admin/professores"
+                  to="/admin/alunos?tab=equipe"
                   className="mt-2.5 inline-flex items-center rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800"
                 >
-                  Ir para Usuários & Cargos
+                  Ir para Equipe & Cargos
                 </Link>
               ) : null}
             </section>
@@ -529,7 +591,9 @@ export function StudentProfilePage() {
               <div>
                 <h2 className="text-base font-bold text-slate-900">Notificações Push</h2>
                 <p className="text-xs text-slate-500">
-                  Avisos de mensalidade, bloqueio e horários de treino do seu polo
+                  {isPoloBillingExempt
+                    ? 'Avisos de dias de treino, aulas canceladas e comunicados'
+                    : 'Avisos de dias de treino, aulas canceladas, mensalidades e comunicados'}
                 </p>
               </div>
             </div>
@@ -580,26 +644,27 @@ export function StudentProfilePage() {
           ) : null}
 
           <div className="space-y-2.5">
-            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3">
-              <input
-                type="checkbox"
-                checked={pushPreferences.payments}
-                onChange={(e) => {
-                  void updatePreferences({
-                    ...pushPreferences,
-                    payments: e.target.checked,
-                  });
-                }}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#C81E1E]"
-              />
-              <div>
-                <p className="text-sm font-semibold text-slate-900">Pagamentos e bloqueio</p>
-                <p className="text-xs text-slate-500">
-                  Aviso no dia do vencimento (dia 5), durante a carência, antes do bloqueio (dia 15)
-                  e em caso de bloqueio.
-                </p>
-              </div>
-            </label>
+            {!isPoloBillingExempt ? (
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3">
+                <input
+                  type="checkbox"
+                  checked={pushPreferences.payments}
+                  onChange={(e) => {
+                    void updatePreferences({
+                      ...pushPreferences,
+                      payments: e.target.checked,
+                    });
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#C81E1E]"
+                />
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Pagamentos e vencimentos</p>
+                  <p className="text-xs text-slate-500">
+                    Lembretes no dia do vencimento (dia 5) e acompanhamento de mensalidades.
+                  </p>
+                </div>
+              </label>
+            ) : null}
 
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3">
               <input
@@ -614,9 +679,10 @@ export function StudentProfilePage() {
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#C81E1E]"
               />
               <div>
-                <p className="text-sm font-semibold text-slate-900">Horários de treino do polo</p>
+                <p className="text-sm font-semibold text-slate-900">Horários e avisos de aula</p>
                 <p className="text-xs text-slate-500">
-                  Lembretes 30 minutos antes e no início das aulas cadastradas no seu polo.
+                  Lembretes nos dias de aula, 30 min antes do início e aviso imediato se alguma aula
+                  for cancelada.
                 </p>
               </div>
             </label>

@@ -34,6 +34,14 @@ cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html')));
 
+function normalizeNotificationUrl(rawUrl?: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean || clean === '/' || clean === '/aluno' || clean === '/aluno/checkin') {
+    return '/mural?expand=latest';
+  }
+  return clean;
+}
+
 self.addEventListener('push', (event: PushEvent) => {
   let payload: PushPayload = {};
   let fallbackText = '';
@@ -59,10 +67,11 @@ self.addEventListener('push', (event: PushEvent) => {
     payload.data?.body ??
     fallbackText ??
     'Você tem uma nova notificação.';
-  const url =
+  const url = normalizeNotificationUrl(
     payload.data?.url ??
-    payload.fcmOptions?.link ??
-    '/';
+      payload.fcmOptions?.link ??
+      '/mural',
+  );
   const category = payload.data?.category ?? 'general';
   const tag = payload.data?.tag ?? `ifpjj-${category}`;
   const icon = payload.notification?.icon ?? '/icons/icon-192x192.png';
@@ -76,6 +85,7 @@ self.addEventListener('push', (event: PushEvent) => {
     data: {
       url,
       category,
+      tag,
     },
   };
 
@@ -89,7 +99,7 @@ self.addEventListener('push', (event: PushEvent) => {
       for (const client of windowClients) {
         client.postMessage({
           type: 'IFPJJ_PUSH_RECEIVED',
-          payload: { title, body, url, category },
+          payload: { title, body, url, category, tag },
         });
       }
     })(),
@@ -99,9 +109,10 @@ self.addEventListener('push', (event: PushEvent) => {
 self.addEventListener('notificationclick', (event: NotificationEvent) => {
   event.notification.close();
 
-  const notificationData = (event.notification.data ?? {}) as { url?: string };
-  const rawUrl = notificationData.url || '/';
-  const targetUrl = new URL(rawUrl, self.location.origin).href;
+  const notificationData = (event.notification.data ?? {}) as { url?: string; tag?: string };
+  const resolvedPath = normalizeNotificationUrl(notificationData.url);
+  const targetUrl = new URL(resolvedPath, self.location.origin).href;
+  const targetPathname = new URL(targetUrl).pathname;
 
   event.waitUntil(
     (async () => {
@@ -113,7 +124,12 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
       for (const client of windowClients) {
         if (client.url.startsWith(self.location.origin) && 'focus' in client) {
           await client.focus();
-          if ('navigate' in client && client.url !== targetUrl) {
+          client.postMessage({
+            type: 'IFPJJ_NOTIFICATION_CLICK',
+            payload: { url: resolvedPath, tag: notificationData.tag },
+          });
+          const currentPathname = new URL(client.url).pathname;
+          if ('navigate' in client && currentPathname !== targetPathname) {
             try {
               await client.navigate(targetUrl);
             } catch {

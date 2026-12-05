@@ -18,7 +18,6 @@ import {
   formatAttendanceProvenance,
   getAttendanceMethodBadge,
 } from '../../lib/attendance';
-import { evaluateMemberCheckInAccess } from '../../lib/billing';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import {
   formatDaysOfWeek,
@@ -39,7 +38,6 @@ import { subscribeClassSchedulesByPolo } from '../../services/schedules';
 import { getStudentByUidOrEmail } from '../../services/students';
 import type { Attendance, BillingSettings, ClassSchedule, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
-import { CheckInAccessBanner } from '../../components/payments/CheckInAccessBanner';
 import { QrScanner } from '../../components/qr/QrScanner';
 import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -54,7 +52,7 @@ type ScanState =
   | { status: 'success'; date: string }
   | { status: 'error'; message: string };
 
-export function StaffCheckInPage() {
+export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { userProfile } = useAuth();
   const { showToast } = useToast();
 
@@ -86,17 +84,6 @@ export function StaffCheckInPage() {
       unsubBilling();
     };
   }, []);
-
-  const accessEval = useMemo(
-    () =>
-      evaluateMemberCheckInAccess({
-        userProfile,
-        studentProfile: linkedStudent,
-        billingSettings,
-        now,
-      }),
-    [userProfile, linkedStudent, billingSettings, now],
-  );
 
   const loadPersonalStatus = useCallback(async () => {
     if (!userProfile) return;
@@ -272,31 +259,8 @@ export function StaffCheckInPage() {
     }
   };
 
-  return (
-    <AppShell
-      title="Meu Check-in de Treino"
-      subtitle={
-        selectedPolo
-          ? `${selectedPolo.name} • Seu check-in é aprovado automaticamente`
-          : 'Registre sua presença nos treinos com aprovação automática'
-      }
-      polos={polos}
-      selectedPoloId={selectedPoloId}
-      onSelectPolo={setSelectedPoloId}
-      actions={
-        polos.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => setManualModalOpen(true)}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-            + Presença Manual / Retroativa
-          </button>
-        ) : undefined
-      }
-    >
-      <div className="mx-auto max-w-2xl space-y-5">
+  const content = (
+    <div className="mx-auto max-w-2xl space-y-5">
         {/* Selo de aprovação automática */}
         <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 sm:text-sm">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
@@ -311,15 +275,7 @@ export function StaffCheckInPage() {
           </div>
         </div>
 
-        {!accessEval.allowed ? (
-          <CheckInAccessBanner evaluation={accessEval} />
-        ) : null}
-
-        {accessEval.allowed && accessEval.inGracePeriod ? (
-          <CheckInAccessBanner evaluation={accessEval} compact />
-        ) : null}
-
-        {!accessEval.allowed ? null : loadingPolos || loadingPersonal ? (
+        {loadingPolos || loadingPersonal ? (
           <CardSkeleton rows={3} />
         ) : !selectedPolo ? (
           <EmptyState
@@ -637,7 +593,9 @@ export function StaffCheckInPage() {
           )}
         </section>
       </div>
+  );
 
+  const manualModal = (
       <ManualAttendanceModal
         open={manualModalOpen}
         onClose={() => setManualModalOpen(false)}
@@ -650,6 +608,71 @@ export function StaffCheckInPage() {
           void loadPersonalStatus();
         }}
       />
+  );
+
+  if (embedded) {
+    return (
+      <div className="space-y-5">
+        {polos.length > 0 ? (
+          <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2.5">
+            {polos.length > 1 ? (
+              <select
+                value={selectedPoloId}
+                onChange={(e) => setSelectedPoloId(e.target.value)}
+                className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
+                aria-label="Selecionar polo"
+              >
+                {polos.map((polo) => (
+                  <option key={polo.id} value={polo.id}>
+                    {polo.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={() => setManualModalOpen(true)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+            >
+              <Plus className="h-4 w-4" />
+              Presença Manual / Retroativa
+            </button>
+          </div>
+        ) : null}
+        {content}
+        {manualModal}
+      </div>
+    );
+  }
+
+  return (
+    <AppShell
+      title="Meu Check-in de Treino"
+      subtitle={
+        selectedPolo
+          ? `${selectedPolo.name} • Seu check-in é aprovado automaticamente`
+          : 'Registre sua presença nos treinos com aprovação automática'
+      }
+      polos={polos}
+      selectedPoloId={selectedPoloId}
+      onSelectPolo={setSelectedPoloId}
+      actions={
+        polos.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => setManualModalOpen(true)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            + Presença Manual / Retroativa
+          </button>
+        ) : undefined
+      }
+    >
+      {content}
+      {manualModal}
     </AppShell>
   );
 }

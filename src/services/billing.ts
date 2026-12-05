@@ -52,15 +52,19 @@ export const DEFAULT_BILLING_SETTINGS: BillingSettings = {
   id: 'default',
   gateway: 'mercadopago',
   gatewayConnected: false,
-  environment: 'sandbox',
+  environment: 'production',
   defaultPlanId: null,
   dueDay: BILLING_DUE_DAY,
   graceUntilDay: BILLING_GRACE_UNTIL_DAY,
   invoiceGenerationDay: 1,
   blockCheckInWhenOverdue: false,
-  allowRecurringCard: true,
+  allowRecurringCard: false,
   allowMonthlyPix: true,
-  allowProfessorCashAndScholarship: true,
+  allowProfessorCashAndScholarship: false,
+  pixKey: '',
+  pixRecipientName: '',
+  pixBankName: '',
+  pixInstructions: '',
 };
 
 function intervalToFrequency(interval: PlanInterval): number {
@@ -82,16 +86,20 @@ function mapBillingSettings(data: Record<string, unknown> | undefined): BillingS
   return {
     id: 'default',
     gateway: 'mercadopago',
-    gatewayConnected: Boolean(data.gatewayConnected ?? false),
-    environment: data.environment === 'production' ? 'production' : 'sandbox',
+    gatewayConnected: false,
+    environment: 'production',
     defaultPlanId: (data.defaultPlanId as string | null) ?? null,
     dueDay: Number(data.dueDay ?? BILLING_DUE_DAY),
     graceUntilDay: Number(data.graceUntilDay ?? BILLING_GRACE_UNTIL_DAY),
     invoiceGenerationDay: Number(data.invoiceGenerationDay ?? 1),
-    blockCheckInWhenOverdue: Boolean(data.blockCheckInWhenOverdue ?? false),
-    allowRecurringCard: Boolean(data.allowRecurringCard ?? true),
-    allowMonthlyPix: Boolean(data.allowMonthlyPix ?? true),
-    allowProfessorCashAndScholarship: Boolean(data.allowProfessorCashAndScholarship ?? true),
+    blockCheckInWhenOverdue: false,
+    allowRecurringCard: false,
+    allowMonthlyPix: true,
+    allowProfessorCashAndScholarship: false,
+    pixKey: (data.pixKey as string | null) ?? '',
+    pixRecipientName: (data.pixRecipientName as string | null) ?? '',
+    pixBankName: (data.pixBankName as string | null) ?? '',
+    pixInstructions: (data.pixInstructions as string | null) ?? '',
     updatedBy: (data.updatedBy as string | null) ?? null,
     updatedAt: (data.updatedAt as BillingSettings['updatedAt']) ?? null,
   };
@@ -229,20 +237,29 @@ export async function saveBillingSettings(
 ): Promise<void> {
   const firestore = getDb();
   const existing = await getBillingSettings();
+  const pixKey = values.pixKey.trim();
+  const pixRecipientName = values.pixRecipientName.trim();
+  const pixBankName = values.pixBankName.trim();
+  const pixInstructions = values.pixInstructions.trim();
+
   await setDoc(
     doc(firestore, 'billingSettings', 'default'),
     {
       gateway: 'mercadopago',
-      gatewayConnected: values.gatewayConnected,
-      environment: values.environment,
+      gatewayConnected: false,
+      environment: 'production',
       defaultPlanId: defaultPlanId !== undefined ? defaultPlanId : existing.defaultPlanId,
       dueDay: values.dueDay,
-      graceUntilDay: values.graceUntilDay,
+      graceUntilDay: BILLING_GRACE_UNTIL_DAY,
       invoiceGenerationDay: 1,
-      blockCheckInWhenOverdue: values.blockCheckInWhenOverdue,
-      allowRecurringCard: values.allowRecurringCard,
-      allowMonthlyPix: values.allowMonthlyPix,
-      allowProfessorCashAndScholarship: values.allowProfessorCashAndScholarship,
+      blockCheckInWhenOverdue: false,
+      allowRecurringCard: false,
+      allowMonthlyPix: true,
+      allowProfessorCashAndScholarship: false,
+      pixKey: pixKey || null,
+      pixRecipientName: pixRecipientName || null,
+      pixBankName: pixBankName || null,
+      pixInstructions: pixInstructions || null,
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
     },
@@ -253,11 +270,8 @@ export async function saveBillingSettings(
     action: 'billing_settings_updated',
     actor,
     details: {
-      blockCheckInWhenOverdue: values.blockCheckInWhenOverdue,
-      environment: values.environment,
-      gatewayConnected: values.gatewayConnected,
       dueDay: values.dueDay,
-      graceUntilDay: values.graceUntilDay,
+      hasPixKey: Boolean(pixKey),
     },
   });
 }
@@ -482,26 +496,15 @@ export function subscribeMemberSubscription(
 function assertStaffCanManageTarget(params: {
   actor: UserProfile;
   targetUid?: string | null;
-  targetRole: string;
-  targetPoloId: string;
+  targetRole?: string;
+  targetPoloId?: string;
 }): void {
-  const { actor, targetUid, targetRole, targetPoloId } = params;
+  const { actor, targetUid } = params;
   if (targetUid && targetUid === actor.uid) {
     throw new Error('Você não pode dar baixa ou conceder bolsa para a própria conta.');
   }
-  if (actor.role === 'admin' || actor.role === 'developer') {
-    return;
-  }
-  if (actor.role !== 'professor') {
-    throw new Error('Sem permissão para esta operação financeira.');
-  }
-  if (targetRole !== 'aluno' && targetRole !== 'monitor') {
-    throw new Error(
-      'Professores só podem dar baixa em dinheiro ou marcar bolsista para alunos e monitores.',
-    );
-  }
-  if (!targetPoloId || !actor.poloIds.includes(targetPoloId)) {
-    throw new Error('Este membro não pertence ao seu polo.');
+  if (actor.role !== 'admin' && actor.role !== 'developer') {
+    throw new Error('Somente o Administrador pode dar baixa ou gerenciar bolsas.');
   }
 }
 
@@ -700,8 +703,7 @@ export async function tryCancelActiveMpSubscription(
 }
 
 /**
- * Concede ou revoga status de Bolsista (isento de pagamento).
- * Se conceder bolsa e existir assinatura recorrente no MP, solicita cancelamento automático.
+ * Concede ou revoga status de Bolsista (isento de pagamento), sem campo de motivo.
  */
 export async function toggleMemberScholarship(params: {
   actor: UserProfile;
@@ -711,7 +713,6 @@ export async function toggleMemberScholarship(params: {
   targetRole: PayingRole;
   targetPoloId: string;
   grant: boolean;
-  reason?: string;
 }): Promise<void> {
   assertStaffCanManageTarget({
     actor: params.actor,
@@ -727,7 +728,7 @@ export async function toggleMemberScholarship(params: {
   if (params.grant && params.targetUid) {
     await tryCancelActiveMpSubscription(
       params.targetUid,
-      `Marcado como bolsista por ${params.actor.name}: ${params.reason ?? ''}`,
+      `Marcado como bolsista por ${params.actor.name}`,
     );
   }
 
@@ -740,7 +741,7 @@ export async function toggleMemberScholarship(params: {
         billingMode: 'bolsista' as BillingMode,
         paymentStatus: 'bolsista' as const,
         scholarshipGrantedBy: params.actor.uid,
-        scholarshipReason: params.reason?.trim() || 'Bolsista',
+        scholarshipReason: null,
         updatedAt: serverTimestamp(),
       }
     : {
@@ -789,46 +790,155 @@ export async function toggleMemberScholarship(params: {
     targetUid: params.targetUid ?? studentDocId,
     targetName: params.targetName,
     poloId: params.targetPoloId,
-    reason: params.reason?.trim() || null,
+    reason: null,
   });
 }
 
-export async function grantTemporaryAccessOverride(params: {
-  actor: UserProfile;
-  targetUid?: string | null;
-  targetStudentId?: string | null;
-  targetName: string;
-  targetPoloId: string;
-  days: number;
-  reason: string;
+/**
+ * Permite que o próprio membro (aluno, monitor, professor ou developer) avise o Administrador
+ * que realizou o pagamento da mensalidade via Pix para conferência e baixa.
+ */
+export async function reportMemberPixPayment(params: {
+  user: UserProfile;
+  student?: Student | null;
+  referenceMonth: string;
+  amount: number;
+  dueDay?: number;
+  planId?: string | null;
+  planName?: string | null;
+  existingPayment?: Payment | null;
+  note?: string;
+}): Promise<string> {
+  const firestore = getDb();
+  const { user, student, referenceMonth, amount, existingPayment } = params;
+
+  if (existingPayment?.status === 'pago') {
+    throw new Error('Esta mensalidade já foi confirmada como paga.');
+  }
+
+  const reporterName = student?.fullName || user.name;
+  const cleanNote = params.note?.trim() || null;
+
+  if (existingPayment) {
+    const ref = doc(firestore, 'payments', existingPayment.id);
+    await updateDoc(ref, {
+      method: 'pix',
+      pixReportedAt: serverTimestamp(),
+      pixReportedByUid: user.uid,
+      pixReportedByName: reporterName,
+      pixReportNote: cleanNote,
+      updatedAt: serverTimestamp(),
+    });
+    return existingPayment.id;
+  }
+
+  const paymentId = `${user.uid}_${referenceMonth}`;
+  const paymentRef = doc(firestore, 'payments', paymentId);
+  const existingSnap = await getDoc(paymentRef);
+
+  if (existingSnap.exists()) {
+    const existingData = existingSnap.data();
+    if (existingData.status === 'pago') {
+      throw new Error('Esta mensalidade já foi confirmada como paga.');
+    }
+    await updateDoc(paymentRef, {
+      method: 'pix',
+      pixReportedAt: serverTimestamp(),
+      pixReportedByUid: user.uid,
+      pixReportedByName: reporterName,
+      pixReportNote: cleanNote,
+      updatedAt: serverTimestamp(),
+    });
+    return paymentId;
+  }
+
+  const poloId = student?.poloId || user.poloIds[0] || 'matriz';
+  const dueDate = getMonthDueDate(referenceMonth, params.dueDay ?? BILLING_DUE_DAY);
+  const payerRole: PayingRole = isPayingRole(user.role) ? user.role : 'aluno';
+
+  await setDoc(paymentRef, {
+    studentId: student?.id ?? user.uid,
+    studentUid: user.uid,
+    studentName: reporterName,
+    payerKey: user.uid,
+    payerUid: user.uid,
+    payerRole,
+    poloId,
+    referenceMonth,
+    amount: Number(amount),
+    dueDate,
+    graceEndDate: getMonthGraceEndDateString(referenceMonth, BILLING_GRACE_UNTIL_DAY),
+    paidAt: null,
+    status: 'pendente',
+    method: 'pix',
+    source: 'manual',
+    planId: params.planId ?? null,
+    planNameSnapshot: params.planName ?? BRAND.defaultPlanName,
+    cashSettlementStatus: 'nao_aplicavel',
+    pixReportedAt: serverTimestamp(),
+    pixReportedByUid: user.uid,
+    pixReportedByName: reporterName,
+    pixReportNote: cleanNote,
+    updatedAt: serverTimestamp(),
+  });
+
+  return paymentId;
+}
+
+/**
+ * Baixa de pagamento via Pix confirmada exclusivamente pelo Administrador/Desenvolvedor.
+ */
+export async function confirmPixPaymentByAdmin(params: {
+  payment: Payment;
+  adminActor: UserProfile;
 }): Promise<void> {
-  if (params.actor.role !== 'admin' && params.actor.role !== 'developer') {
-    throw new Error('Somente Administrador ou Desenvolvedor pode liberar acesso temporário.');
+  const { payment, adminActor } = params;
+  if (adminActor.role !== 'admin' && adminActor.role !== 'developer') {
+    throw new Error('Somente o Administrador pode dar baixa em pagamentos.');
   }
 
   const firestore = getDb();
-  const studentDocId = await resolveLinkedStudentDocId(params.targetUid, params.targetStudentId);
-  const untilDate = new Date(Date.now() + params.days * 24 * 60 * 60 * 1000);
-  const untilTs = Timestamp.fromDate(untilDate);
-
   const batch = writeBatch(firestore);
-  if (params.targetUid) {
-    const userRef = doc(firestore, 'users', params.targetUid);
-    const userSnap = await getDoc(userRef);
+  const todayStr = getTodayDateString();
+  const accessTs = Timestamp.fromDate(computeAccessValidUntilForPaidMonth(payment.referenceMonth));
+
+  batch.update(doc(firestore, 'payments', payment.id), {
+    status: 'pago',
+    method: 'pix',
+    source: 'manual',
+    paidAt: todayStr,
+    confirmedBy: adminActor.uid,
+    receivedByUid: adminActor.uid,
+    receivedByName: adminActor.name,
+    cashSettlementStatus: 'nao_aplicavel',
+    pixReportedAt: null,
+    pixReportedByUid: null,
+    pixReportedByName: null,
+    pixReportNote: null,
+    updatedAt: serverTimestamp(),
+  });
+
+  const targetUid = payment.payerUid ?? payment.studentUid;
+  if (targetUid) {
+    const userSnap = await getDoc(doc(firestore, 'users', targetUid));
     if (userSnap.exists()) {
-      batch.update(userRef, {
-        manualAccessOverrideUntil: untilTs,
+      batch.update(doc(firestore, 'users', targetUid), {
+        paymentStatus: 'pago',
+        billingExempt: false,
+        accessValidUntil: accessTs,
         updatedAt: serverTimestamp(),
       });
     }
   }
 
+  const studentDocId = await resolveLinkedStudentDocId(targetUid, payment.studentId);
   if (studentDocId) {
-    const stuRef = doc(firestore, 'students', studentDocId);
-    const stuSnap = await getDoc(stuRef);
+    const stuSnap = await getDoc(doc(firestore, 'students', studentDocId));
     if (stuSnap.exists()) {
-      batch.update(stuRef, {
-        manualAccessOverrideUntil: untilTs,
+      batch.update(doc(firestore, 'students', studentDocId), {
+        paymentStatus: 'pago',
+        billingExempt: false,
+        accessValidUntil: accessTs,
         updatedAt: serverTimestamp(),
       });
     }
@@ -837,13 +947,36 @@ export async function grantTemporaryAccessOverride(params: {
   await batch.commit();
 
   await writeAuditLog({
-    action: 'manual_access_override',
-    actor: params.actor,
-    targetUid: params.targetUid ?? studentDocId,
-    targetName: params.targetName,
-    poloId: params.targetPoloId,
-    reason: params.reason.trim(),
-    details: { days: params.days, untilIso: untilDate.toISOString() },
+    action: 'pix_payment_confirmed',
+    actor: adminActor,
+    targetUid: targetUid ?? studentDocId,
+    targetName: payment.studentName,
+    poloId: payment.poloId,
+    details: {
+      paymentId: payment.id,
+      referenceMonth: payment.referenceMonth,
+      amount: payment.amount,
+    },
+  });
+}
+
+/**
+ * Descarta aviso de Pix sem dar baixa caso o pagamento não tenha sido localizado no extrato.
+ */
+export async function dismissPixReportByAdmin(params: {
+  payment: Payment;
+  adminActor: UserProfile;
+}): Promise<void> {
+  if (params.adminActor.role !== 'admin' && params.adminActor.role !== 'developer') {
+    throw new Error('Somente o Administrador pode gerenciar avisos de Pix.');
+  }
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'payments', params.payment.id), {
+    pixReportedAt: null,
+    pixReportedByUid: null,
+    pixReportedByName: null,
+    pixReportNote: null,
+    updatedAt: serverTimestamp(),
   });
 }
 

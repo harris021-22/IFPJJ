@@ -77,7 +77,7 @@ describe('Motor de Cobrança e Calendário (Dia 5 / Dia 15 / Dia 16) — IFPJJ',
     expect(until.toISOString()).toBe('2027-01-16T02:59:59.999Z');
   });
 
-  it('permite treino durante carência (dias 6 a 15) e bloqueia exatamente no dia 16 às 00:00 BRT para todos os cargos pagantes', () => {
+  it('nunca bloqueia o check-in por inadimplência ou prazo de 15 dias para cargos pagantes', () => {
     const decGraceEnd = getGraceEndDate('2026-12').toISOString();
 
     for (const role of ['aluno', 'monitor', 'professor', 'developer'] as const) {
@@ -93,69 +93,49 @@ describe('Motor de Cobrança e Calendário (Dia 5 / Dia 15 / Dia 16) — IFPJJ',
         now: new Date('2026-12-10T19:00:00.000-03:00'),
       });
       expect(onDay10.allowed).toBe(true);
-      expect(onDay10.state).toBe('carencia');
-      expect(onDay10.inGracePeriod).toBe(true);
-
-      const onDay15Late = evaluateMemberCheckInAccess({
-        userProfile: user,
-        billingSettings: blockingSettings,
-        now: new Date('2026-12-15T23:59:00.000-03:00'),
-      });
-      expect(onDay15Late.allowed).toBe(true);
-      expect(onDay15Late.state).toBe('carencia');
+      expect(onDay10.state).toBe('liberado');
+      expect(onDay10.inGracePeriod).toBe(false);
 
       const onDay16Start = evaluateMemberCheckInAccess({
         userProfile: user,
         billingSettings: blockingSettings,
         now: new Date('2026-12-16T00:00:00.000-03:00'),
       });
-      expect(onDay16Start.allowed).toBe(false);
-      expect(onDay16Start.state).toBe('bloqueado');
+      expect(onDay16Start.allowed).toBe(true);
+      expect(onDay16Start.state).toBe('liberado');
     }
   });
 
-  it('isenta Administrador, Bolsista, Override temporário e respeita chave global desligada', () => {
+  it('identifica Administrador e Bolsista como isentos e libera membros sem bloqueio', () => {
     const adminUser = makeUser({ role: 'admin', accessValidUntil: null });
-    expect(
-      evaluateMemberCheckInAccess({
-        userProfile: adminUser,
-        billingSettings: blockingSettings,
-        now: new Date('2026-12-20T10:00:00.000-03:00'),
-      }).allowed,
-    ).toBe(true);
-
-    const scholarUser = makeUser({ role: 'aluno', billingExempt: true, accessValidUntil: null });
-    expect(
-      evaluateMemberCheckInAccess({
-        userProfile: scholarUser,
-        billingSettings: blockingSettings,
-        now: new Date('2026-12-20T10:00:00.000-03:00'),
-      }).state,
-    ).toBe('isento');
-
-    const overriddenUser = makeUser({
-      role: 'professor',
-      accessValidUntil: '2026-11-15T23:59:59.999-03:00',
-      manualAccessOverrideUntil: '2026-12-22T23:59:59.999-03:00',
-    });
-    const overrideRes = evaluateMemberCheckInAccess({
-      userProfile: overriddenUser,
+    const adminEval = evaluateMemberCheckInAccess({
+      userProfile: adminUser,
       billingSettings: blockingSettings,
       now: new Date('2026-12-20T10:00:00.000-03:00'),
     });
-    expect(overrideRes.allowed).toBe(true);
-    expect(overrideRes.state).toBe('override_admin');
+    expect(adminEval.allowed).toBe(true);
+    expect(adminEval.state).toBe('isento');
 
-    const blockedUser = makeUser({
-      role: 'aluno',
+    const scholarUser = makeUser({ role: 'aluno', billingExempt: true, accessValidUntil: null });
+    const scholarEval = evaluateMemberCheckInAccess({
+      userProfile: scholarUser,
+      billingSettings: blockingSettings,
+      now: new Date('2026-12-20T10:00:00.000-03:00'),
+    });
+    expect(scholarEval.allowed).toBe(true);
+    expect(scholarEval.state).toBe('isento');
+
+    const overdueUser = makeUser({
+      role: 'professor',
+      paymentStatus: 'atrasado',
       accessValidUntil: '2026-11-15T23:59:59.999-03:00',
     });
-    expect(
-      evaluateMemberCheckInAccess({
-        userProfile: blockedUser,
-        billingSettings: { ...blockingSettings, blockCheckInWhenOverdue: false },
-        now: new Date('2026-12-20T10:00:00.000-03:00'),
-      }).allowed,
-    ).toBe(true);
+    const overdueRes = evaluateMemberCheckInAccess({
+      userProfile: overdueUser,
+      billingSettings: blockingSettings,
+      now: new Date('2026-12-20T10:00:00.000-03:00'),
+    });
+    expect(overdueRes.allowed).toBe(true);
+    expect(overdueRes.state).toBe('liberado');
   });
 });

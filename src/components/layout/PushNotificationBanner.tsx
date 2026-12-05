@@ -31,13 +31,13 @@ export function PushNotificationBanner() {
           <p className="font-semibold text-slate-900">Ative as notificações push</p>
           {iosRequiresInstall ? (
             <p className="text-slate-500">
-              No iPhone/iPad, adicione o app à Tela de Início para receber avisos de pagamento,
-              bloqueio e horários de treino.
+              No iPhone/iPad, adicione o app à Tela de Início para receber avisos de dias de aula,
+              aulas canceladas e comunicados da academia.
             </p>
           ) : (
             <p className="text-slate-500">
-              Receba alertas de vencimento e bloqueio de mensalidade e lembretes nos horários de
-              treino do seu polo.
+              Receba avisos nos dias de treino, aulas canceladas, vencimentos e comunicados da
+              academia.
             </p>
           )}
         </div>

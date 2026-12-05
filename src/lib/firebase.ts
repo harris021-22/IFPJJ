@@ -60,13 +60,14 @@ export { app, auth, db, functions, googleProvider };
 export async function tryCallDeleteUserPermanently(params: {
   targetUid?: string | null;
   studentId?: string | null;
+  email?: string | null;
 }): Promise<{ usedCloudFunction: boolean; authDeleted: boolean }> {
   if (!functions) {
     return { usedCloudFunction: false, authDeleted: false };
   }
   try {
     const fn = httpsCallable<
-      { targetUid?: string | null; studentId?: string | null },
+      { targetUid?: string | null; studentId?: string | null; email?: string | null },
       { deleted: boolean; authDeleted: boolean }
     >(functions, 'deleteUserPermanently');
     const res = await fn(params);
@@ -76,10 +77,10 @@ export async function tryCallDeleteUserPermanently(params: {
     };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code ?? '';
-    if (code === 'functions/permission-denied' || code === 'functions/unauthenticated') {
-      throw err;
+    if (code === 'functions/not-found' || code === 'functions/unimplemented') {
+      return { usedCloudFunction: false, authDeleted: false };
     }
-    return { usedCloudFunction: false, authDeleted: false };
+    throw err;
   }
 }
 
@@ -254,6 +255,59 @@ export async function callSendTestPushNotification(): Promise<{
       );
     }
     throw new Error(msg || 'Não foi possível enviar a notificação de teste.');
+  }
+}
+
+export async function callSendCustomPushAnnouncement(params: {
+  title: string;
+  body: string;
+  audienceType: 'all' | 'students' | 'professors' | 'staff' | 'polo' | 'polo_monitors';
+  poloId?: string | null;
+  url?: string;
+}): Promise<{
+  broadcastId: string;
+  targetUsersCount: number;
+  tokenCount: number;
+  sentCount: number;
+  failedCount: number;
+}> {
+  if (!functions) {
+    throw new Error('Firebase Functions não inicializado.');
+  }
+  try {
+    const fn = httpsCallable<
+      {
+        title: string;
+        body: string;
+        audienceType: 'all' | 'students' | 'professors' | 'staff' | 'polo' | 'polo_monitors';
+        poloId?: string | null;
+        url?: string;
+      },
+      {
+        broadcastId: string;
+        targetUsersCount: number;
+        tokenCount: number;
+        sentCount: number;
+        failedCount: number;
+      }
+    >(functions, 'sendCustomPushAnnouncement');
+    const res = await fn(params);
+    return res.data;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    const msg = (err as { message?: string })?.message ?? '';
+    if (
+      code === 'functions/not-found' ||
+      code === 'functions/unavailable' ||
+      code === 'functions/unimplemented' ||
+      msg.toLowerCase().includes('cors') ||
+      msg.toLowerCase().includes('network')
+    ) {
+      throw new Error(
+        'Cloud Function de envio de avisos ainda não publicada no Firebase.',
+      );
+    }
+    throw new Error(msg || 'Não foi possível enviar o aviso.');
   }
 }
 

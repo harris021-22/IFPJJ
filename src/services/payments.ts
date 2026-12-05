@@ -32,6 +32,7 @@ import type {
   PaymentSource,
   PaymentStatus,
   Plan,
+  Polo,
   Student,
   UserProfile,
 } from '../types/models';
@@ -73,6 +74,10 @@ export function mapPayment(id: string, data: Record<string, unknown>): Payment {
     pixQrCodeBase64: (data.pixQrCodeBase64 as string | null) ?? null,
     pixCopyPaste: (data.pixCopyPaste as string | null) ?? null,
     pixExpiresAt: (data.pixExpiresAt as Payment['pixExpiresAt']) ?? null,
+    pixReportedAt: (data.pixReportedAt as Payment['pixReportedAt']) ?? null,
+    pixReportedByUid: (data.pixReportedByUid as string | null) ?? null,
+    pixReportedByName: (data.pixReportedByName as string | null) ?? null,
+    pixReportNote: (data.pixReportNote as string | null) ?? null,
     checkoutUrl: (data.checkoutUrl as string | null) ?? null,
     confirmedBy: (data.confirmedBy as string | null) ?? null,
     receivedByUid: (data.receivedByUid as string | null) ?? null,
@@ -188,12 +193,14 @@ export async function generateMonthlyInvoicesForAllPayers(params: {
   referenceMonth: string;
   plans: Plan[];
   defaultPlan: Plan;
+  polos?: Polo[];
   graceUntilDay?: number;
 }): Promise<{ createdCount: number }> {
   const firestore = getDb();
   const today = getTodayDateString();
   const graceDay = params.graceUntilDay ?? BILLING_GRACE_UNTIL_DAY;
   const planMap = new Map(params.plans.map((p) => [p.id, p]));
+  const poloById = new Map((params.polos ?? []).map((p) => [p.id, p]));
   const existingKeys = new Set(
     params.existingPayments
       .filter((p) => p.referenceMonth === params.referenceMonth)
@@ -230,17 +237,25 @@ export async function generateMonthlyInvoicesForAllPayers(params: {
     if (linkedStudent && linkedStudent.status !== 'ativo') continue;
 
     const chosenPlan = (u.planId && planMap.get(u.planId)) || params.defaultPlan;
+    const poloId = linkedStudent?.poloId || u.poloIds[0] || 'matriz';
+    const polo = poloById.get(poloId);
+    const isPoloExempt = Boolean(polo?.isBillingExempt);
+    const effectiveAmount =
+      polo?.monthlyFee !== undefined && polo.monthlyFee !== null && polo.monthlyFee > 0
+        ? polo.monthlyFee
+        : chosenPlan.amount;
+
     candidates.set(u.uid, {
       payerKey: u.uid,
       payerUid: u.uid,
       studentId: linkedStudent?.id ?? null,
       payerRole: u.role,
       name: linkedStudent?.fullName || u.name,
-      poloId: linkedStudent?.poloId || u.poloIds[0] || 'matriz',
+      poloId,
       planId: chosenPlan.id,
       planName: chosenPlan.name,
-      amount: chosenPlan.amount,
-      billingExempt: Boolean(u.billingExempt || linkedStudent?.billingExempt),
+      amount: effectiveAmount,
+      billingExempt: Boolean(u.billingExempt || linkedStudent?.billingExempt || isPoloExempt),
       enrolledAt: linkedStudent?.enrolledAt,
     });
   }
@@ -253,17 +268,25 @@ export async function generateMonthlyInvoicesForAllPayers(params: {
     if (candidates.has(key) || userUidSet.has(key)) continue;
 
     const chosenPlan = (s.planId && planMap.get(s.planId)) || params.defaultPlan;
+    const poloId = s.poloId || 'matriz';
+    const polo = poloById.get(poloId);
+    const isPoloExempt = Boolean(polo?.isBillingExempt);
+    const effectiveAmount =
+      polo?.monthlyFee !== undefined && polo.monthlyFee !== null && polo.monthlyFee > 0
+        ? polo.monthlyFee
+        : chosenPlan.amount;
+
     candidates.set(key, {
       payerKey: key,
       payerUid: s.uid ?? null,
       studentId: s.id,
       payerRole: 'aluno',
       name: s.fullName,
-      poloId: s.poloId || 'matriz',
+      poloId,
       planId: chosenPlan.id,
       planName: chosenPlan.name,
-      amount: chosenPlan.amount,
-      billingExempt: Boolean(s.billingExempt),
+      amount: effectiveAmount,
+      billingExempt: Boolean(s.billingExempt || isPoloExempt),
       enrolledAt: s.enrolledAt,
     });
   }
@@ -553,17 +576,13 @@ export async function recordPayment(params: {
   paidAtDate: string;
   actor?: UserProfile | null;
 }): Promise<void> {
-  if (params.actor?.role === 'professor' && isMercadoPagoPaidInvoice(params.payment)) {
-    throw new Error('Pagamentos confirmados pelo Mercado Pago não podem ser editados pelo professor.');
+  if (params.actor && params.actor.role !== 'admin' && params.actor.role !== 'developer') {
+    throw new Error('Somente o Administrador pode dar baixa em pagamentos.');
   }
   const firestore = getDb();
   const batch = writeBatch(firestore);
   const settlementStatus: CashSettlementStatus =
-    params.method === 'dinheiro' && params.actor?.role === 'professor'
-      ? 'pendente_repasse'
-      : params.method === 'dinheiro'
-        ? 'repassado_admin'
-        : 'nao_aplicavel';
+    params.method === 'dinheiro' ? 'repassado_admin' : 'nao_aplicavel';
 
   batch.update(doc(firestore, 'payments', params.payment.id), {
     amount: params.amount,
@@ -595,8 +614,8 @@ export async function updatePaymentStatus(params: {
   status: PaymentStatus;
   actor?: UserProfile | null;
 }): Promise<void> {
-  if (params.actor?.role === 'professor' && isMercadoPagoPaidInvoice(params.payment)) {
-    throw new Error('Pagamentos confirmados pelo Mercado Pago não podem ser reabertos.');
+  if (params.actor && params.actor.role !== 'admin' && params.actor.role !== 'developer') {
+    throw new Error('Somente o Administrador pode alterar status de pagamentos.');
   }
   const firestore = getDb();
   const batch = writeBatch(firestore);
@@ -627,6 +646,9 @@ export async function createOrUpdateDirectPayment(params: {
   method?: PaymentMethod;
   actor?: UserProfile | null;
 }): Promise<void> {
+  if (params.actor && params.actor.role !== 'admin' && params.actor.role !== 'developer') {
+    throw new Error('Somente o Administrador pode dar baixa em pagamentos.');
+  }
   const firestore = getDb();
   const payerKey = params.student.uid || params.student.id;
   const paymentId = `${params.student.id}_${params.referenceMonth}`;
@@ -634,11 +656,7 @@ export async function createOrUpdateDirectPayment(params: {
   const batch = writeBatch(firestore);
   const chosenMethod = params.status === 'pago' ? params.method ?? 'dinheiro' : null;
   const settlementStatus: CashSettlementStatus =
-    chosenMethod === 'dinheiro' && params.actor?.role === 'professor'
-      ? 'pendente_repasse'
-      : chosenMethod === 'dinheiro'
-        ? 'repassado_admin'
-        : 'nao_aplicavel';
+    chosenMethod === 'dinheiro' ? 'repassado_admin' : 'nao_aplicavel';
 
   batch.set(
     doc(firestore, 'payments', paymentId),

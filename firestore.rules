@@ -75,21 +75,8 @@ service cloud.firestore {
         : '';
     }
 
-    function isBillingBlockingEnabled() {
-      return exists(/databases/$(database)/documents/billingSettings/default)
-        && get(/databases/$(database)/documents/billingSettings/default).data.get('blockCheckInWhenOverdue', false) == true;
-    }
-
     function hasOwnCheckInBillingAccess() {
-      let u = userData();
-      return isActiveUser()
-        && (
-          u.role == 'admin'
-          || !isBillingBlockingEnabled()
-          || u.get('billingExempt', false) == true
-          || (u.get('accessValidUntil', null) != null && request.time <= u.accessValidUntil)
-          || (u.get('manualAccessOverrideUntil', null) != null && request.time <= u.manualAccessOverrideUntil)
-        );
+      return isActiveUser();
     }
 
     // ---------- Coleção users/{uid} ----------
@@ -99,10 +86,13 @@ service cloud.firestore {
         request.auth.uid == uid
         || isAdmin()
         || (
-          isProfessor()
+          (isProfessor() || isMonitor())
           && (
-            (resource.data.role == 'monitor' && resource.data.poloIds.hasAny(userData().poloIds))
-            || resource.data.role == 'aluno'
+            (
+              resource.data.role in ['monitor', 'professor', 'admin']
+              && resource.data.poloIds.hasAny(userData().poloIds)
+            )
+            || (isProfessor() && resource.data.role == 'aluno')
           )
         )
       );
@@ -198,31 +188,6 @@ service cloud.firestore {
           && request.resource.data.role == 'aluno'
           && request.resource.data.poloIds.size() == 0
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'poloIds', 'active'])
-        )
-        // Professor concede/revoga bolsa ou registra baixa em dinheiro de aluno/monitor do seu polo (nunca em si mesmo)
-        || (
-          isProfessor()
-          && uid != request.auth.uid
-          && resource.data.role in ['aluno', 'monitor']
-          && request.resource.data.role == resource.data.role
-          && request.resource.data.active == resource.data.active
-          && request.resource.data.poloIds == resource.data.poloIds
-          && (
-            resource.data.poloIds.hasAny(userData().poloIds)
-            || (
-              exists(/databases/$(database)/documents/students/$(uid))
-              && isAssignedToPolo(get(/databases/$(database)/documents/students/$(uid)).data.poloId)
-            )
-          )
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'paymentStatus',
-            'billingMode',
-            'billingExempt',
-            'scholarshipGrantedBy',
-            'scholarshipReason',
-            'accessValidUntil',
-            'updatedAt'
-          ])
         )
         // Usuário pode atualizar apenas seu próprio nome, foto e preferências de notificação (nunca role, active, poloIds ou billing)
         || (
@@ -447,6 +412,14 @@ service cloud.firestore {
         || (resource != null && isStaffOfPolo(resource.data.poloId))
         || (resource != null && isProfessor() && resource.data.poloId == '')
         || (resource != null && isProfessor() && isDeveloperStudentDoc(resource.data))
+        || (
+          resource != null
+          && (isProfessor() || isMonitor())
+          && resource.data.get('uid', studentId) != null
+          && exists(/databases/$(database)/documents/users/$(resource.data.get('uid', studentId)))
+          && get(/databases/$(database)/documents/users/$(resource.data.get('uid', studentId))).data.role in ['professor', 'monitor', 'admin']
+          && get(/databases/$(database)/documents/users/$(resource.data.get('uid', studentId))).data.poloIds.hasAny(userData().poloIds)
+        )
         || (resource != null && isOwnStudentDoc(studentId))
       );
 
@@ -561,6 +534,13 @@ service cloud.firestore {
               isStaffOfPolo(get(/databases/$(database)/documents/students/$(studentId)).data.poloId)
               || (isProfessor() && get(/databases/$(database)/documents/students/$(studentId)).data.poloId == '')
               || get(/databases/$(database)/documents/students/$(studentId)).data.uid == request.auth.uid
+              || (
+                (isProfessor() || isMonitor())
+                && get(/databases/$(database)/documents/students/$(studentId)).data.get('uid', studentId) != null
+                && exists(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/students/$(studentId)).data.get('uid', studentId)))
+                && get(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/students/$(studentId)).data.get('uid', studentId))).data.role in ['professor', 'monitor', 'admin']
+                && get(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/students/$(studentId)).data.get('uid', studentId))).data.poloIds.hasAny(userData().poloIds)
+              )
             )
           );
 
@@ -713,32 +693,50 @@ service cloud.firestore {
 
     // ---------- Coleção payments/{paymentId} ----------
 
-    function isMpPaidInvoice(payData) {
-      return payData.status == 'pago'
-        && (
-          payData.get('source', '') in ['mercadopago_recorrente', 'mercadopago_pix']
-          || payData.get('mpPaymentId', null) != null
-        );
+    function isValidSelfPixReportCreate(paymentId) {
+      let data = request.resource.data;
+      return isActiveUser()
+        && data.referenceMonth is string
+        && paymentId == (request.auth.uid + '_' + data.referenceMonth)
+        && data.get('payerUid', null) == request.auth.uid
+        && data.get('studentUid', null) == request.auth.uid
+        && data.get('payerKey', null) == request.auth.uid
+        && data.status == 'pendente'
+        && data.method == 'pix'
+        && data.get('pixReportedByUid', null) == request.auth.uid
+        && data.get('pixReportedAt', null) != null
+        && data.get('confirmedBy', null) == null
+        && data.get('paidAt', null) == null;
     }
 
-    function isValidProfessorCashPaymentWrite() {
+    function isValidSelfPixReportUpdate() {
       let data = request.resource.data;
-      return isProfessor()
-        && isAssignedToPolo(data.poloId)
-        && data.get('payerUid', '') != request.auth.uid
-        && data.get('studentUid', '') != request.auth.uid
-        && data.get('payerRole', 'aluno') in ['aluno', 'monitor']
+      let changed = data.diff(resource.data).affectedKeys();
+      return isActiveUser()
         && (
-          data.status != 'pago'
-          || (
-            data.method == 'dinheiro'
-            && data.get('cashSettlementStatus', 'pendente_repasse') == 'pendente_repasse'
-          )
-        );
+          resource.data.get('payerUid', null) == request.auth.uid
+          || resource.data.get('studentUid', null) == request.auth.uid
+          || resource.data.get('payerKey', null) == request.auth.uid
+          || resource.data.studentId == request.auth.uid
+        )
+        && resource.data.status in ['pendente', 'atrasado']
+        && data.status == resource.data.status
+        && data.method == 'pix'
+        && data.get('pixReportedByUid', null) == request.auth.uid
+        && data.get('pixReportedAt', null) != null
+        && changed.hasOnly([
+          'method',
+          'pixReportedAt',
+          'pixReportedByUid',
+          'pixReportedByName',
+          'pixReportNote',
+          'updatedAt'
+        ]);
     }
 
     match /payments/{paymentId} {
-      // Monitor NÃO lê nem altera pagamentos de terceiros (lê apenas os próprios)
+      // Professor acompanha apenas em modo leitura; baixa somente Administrador
+      // Monitor lê apenas os próprios pagamentos
       allow get: if isAdmin()
         || (resource != null && (
           (isProfessor() && isAssignedToPolo(resource.data.poloId))
@@ -766,14 +764,10 @@ service cloud.firestore {
         );
 
       allow create: if isAdmin()
-        || isValidProfessorCashPaymentWrite();
+        || isValidSelfPixReportCreate(paymentId);
 
       allow update: if isAdmin()
-        || (
-          isAssignedToPolo(resource.data.poloId)
-          && !isMpPaidInvoice(resource.data)
-          && isValidProfessorCashPaymentWrite()
-        );
+        || isValidSelfPixReportUpdate();
 
       allow delete: if isAdmin();
     }
@@ -806,16 +800,7 @@ service cloud.firestore {
         || (isProfessor() && isAssignedToPolo(resource.data.poloId))
         || (isActiveUser() && resource.data.get('payerUid', null) == request.auth.uid);
 
-      allow create, update: if isAdmin()
-        || (
-          isProfessor()
-          && resource != null
-          && isAssignedToPolo(resource.data.poloId)
-          && resource.data.get('payerUid', '') != request.auth.uid
-          && resource.data.get('payerRole', 'aluno') in ['aluno', 'monitor']
-        );
-
-      allow delete: if isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
     // ---------- Coleção webhookEvents/{eventId} ----------
@@ -839,18 +824,20 @@ service cloud.firestore {
     match /classSchedules/{scheduleId} {
       allow read: if isAuthenticated();
 
-      allow create: if isAdmin()
-        || (isProfessor() && isAssignedToPolo(request.resource.data.poloId));
+      // Somente Administrador/Desenvolvedor cria, edita horários fixos ou exclui turmas
+      allow create, delete: if isAdmin();
 
+      // Professor do polo só pode cancelar/reativar a aula do dia (campo cancelledDates)
       allow update: if isAdmin()
         || (
           isProfessor()
           && isAssignedToPolo(resource.data.poloId)
-          && isAssignedToPolo(request.resource.data.poloId)
+          && request.resource.data.poloId == resource.data.poloId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'cancelledDates',
+            'updatedAt'
+          ])
         );
-
-      allow delete: if isAdmin()
-        || (isProfessor() && isAssignedToPolo(resource.data.poloId));
     }
 
     // ---------- Coleção checkInRequests/{studentId}_{YYYY-MM-DD} ----------
@@ -977,6 +964,49 @@ service cloud.firestore {
 
     match /notificationLogs/{logId} {
       allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ---------- Coleção pushBroadcasts/{broadcastId} ----------
+
+    match /pushBroadcasts/{broadcastId} {
+      allow read: if isAdmin() || (isProfessor() && resource.data.sentByUid == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ---------- Coleção muralNotices/{noticeId} ----------
+
+    match /muralNotices/{noticeId} {
+      allow read: if isActiveUser()
+        && (
+          resource.data.scope == 'all'
+          || (resource.data.scope == 'students' && isAluno())
+          || (resource.data.scope == 'professors' && isProfessor())
+          || (resource.data.scope == 'staff' && (isProfessor() || isMonitor()))
+          || (
+            resource.data.scope == 'polo'
+            && resource.data.get('poloId', null) != null
+            && (
+              isAssignedToPolo(resource.data.poloId)
+              || (
+                exists(/databases/$(database)/documents/students/$(request.auth.uid))
+                && get(/databases/$(database)/documents/students/$(request.auth.uid)).data.poloId == resource.data.poloId
+                && get(/databases/$(database)/documents/students/$(request.auth.uid)).data.status == 'ativo'
+              )
+              || (request.auth.uid in resource.data.get('targetUids', []))
+            )
+          )
+          || (
+            resource.data.scope == 'polo_monitors'
+            && resource.data.get('poloId', null) != null
+            && isMonitor()
+            && isAssignedToPolo(resource.data.poloId)
+          )
+          || (
+            resource.data.scope == 'user'
+            && resource.data.get('targetUid', null) == request.auth.uid
+          )
+        );
       allow write: if false;
     }
   }

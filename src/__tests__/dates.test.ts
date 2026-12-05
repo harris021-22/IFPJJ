@@ -5,8 +5,12 @@ import {
   formatDateBR,
   formatDurationSince,
   formatMonthBR,
+  getAgeFromBirthDate,
   getMonthRange,
+  isAdultFromBirthDate,
+  isMinorFromBirthDate,
   isPaymentOverdue,
+  isValidIsoDateString,
 } from '../lib/dates';
 
 describe('Utilitários de Data — IFPJJ', () => {
@@ -42,5 +46,22 @@ describe('Utilitários de Data — IFPJJ', () => {
     expect(getHeaderLogoSrc(new Date('2027-01-06T00:01:00.000-03:00'))).toBe(
       '/icons/logo.png',
     );
+  });
+
+  it('calcula idade corretamente e identifica menores e maiores de 18 anos', () => {
+    const ref = new Date(2026, 11, 5); // 05/12/2026
+    expect(isValidIsoDateString('2008-12-05')).toBe(true);
+    expect(isValidIsoDateString('2026-02-30')).toBe(false);
+
+    expect(getAgeFromBirthDate('2008-12-05', ref)).toBe(18);
+    expect(isAdultFromBirthDate('2008-12-05', ref)).toBe(true);
+    expect(isMinorFromBirthDate('2008-12-05', ref)).toBe(false);
+
+    expect(getAgeFromBirthDate('2008-12-06', ref)).toBe(17);
+    expect(isAdultFromBirthDate('2008-12-06', ref)).toBe(false);
+    expect(isMinorFromBirthDate('2008-12-06', ref)).toBe(true);
+
+    expect(getAgeFromBirthDate('', ref)).toBeNull();
+    expect(isMinorFromBirthDate('', ref)).toBe(false);
   });
 });

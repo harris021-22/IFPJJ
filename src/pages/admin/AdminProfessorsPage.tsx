@@ -72,7 +72,7 @@ import { useToast } from '../../components/ui/Toast';
 type StaffFilter = 'todos' | 'professor' | 'monitor' | 'gestao';
 type PromotableRole = 'monitor' | 'professor' | 'admin';
 
-export function AdminProfessorsPage() {
+export function AdminProfessorsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { userProfile } = useAuth();
   const { showToast } = useToast();
   const isDev = userProfile?.role === 'developer';
@@ -177,6 +177,16 @@ export function AdminProfessorsPage() {
   const today = getTodayDateString();
 
   const poloNameMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
+  const poloObjMap = useMemo(() => new Map(polos.map((p) => [p.id, p])), [polos]);
+  const isStaffMemberPoloExempt = (member: Pick<UserProfile, 'poloIds'>, linked?: Student | null): boolean => {
+    const ids = Array.from(
+      new Set([
+        ...member.poloIds.filter(Boolean),
+        ...(linked?.poloId ? [linked.poloId] : []),
+      ]),
+    );
+    return ids.length > 0 && ids.every((id) => Boolean(poloObjMap.get(id)?.isBillingExempt));
+  };
 
   const studentByUid = useMemo(() => {
     const map = new Map<string, Student>();
@@ -599,11 +609,17 @@ export function AdminProfessorsPage() {
       return;
     }
     try {
-      await deleteStaffUserPermanently(target, polos);
-      showToast('Usuário excluído permanentemente.', 'success');
+      const res = await deleteStaffUserPermanently(target, polos);
+      showToast(
+        res.authDeleted
+          ? 'Usuário, conta e e-mail excluídos permanentemente!'
+          : 'Usuário excluído do banco de dados.',
+        'success',
+      );
       await loadData();
-    } catch {
-      showToast('Erro ao excluir usuário.', 'error');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg || 'Erro ao excluir usuário.', 'error');
     }
   };
 
@@ -630,31 +646,29 @@ export function AdminProfessorsPage() {
     watchedCreateRole === 'monitor' ||
     watchedCreateRole === 'admin';
 
-  return (
-    <AppShell
-      title="Usuários & Cargos"
-      subtitle="Equipe da rede (Desenvolvedor, Administrador, Professores e Monitores). Promova alunos cadastrados ou gerencie cargos."
-      actions={
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={openPromoteModal}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
-          >
-            <ArrowUpCircle className="h-4 w-4" />
-            Promover Aluno
-          </button>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Plus className="h-4 w-4" />
-            Criar Conta Direta
-          </button>
-        </div>
-      }
-    >
+  const actionButtons = (
+    <div className="flex flex-wrap gap-2">
+      <button
+        type="button"
+        onClick={openPromoteModal}
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-4 py-2 text-sm font-bold text-white hover:bg-[#9B1C1C]"
+      >
+        <ArrowUpCircle className="h-4 w-4" />
+        Promover Aluno
+      </button>
+      <button
+        type="button"
+        onClick={() => setCreateOpen(true)}
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+      >
+        <Plus className="h-4 w-4" />
+        Criar Conta Direta
+      </button>
+    </div>
+  );
+
+  const staffContent = (
+    <>
       {/* Filtros rápidos da equipe */}
       <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {(
@@ -721,11 +735,14 @@ export function AdminProfessorsPage() {
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <CompactStudentDotLegend />
+          {filteredStaff.some((m) => !isStaffMemberPoloExempt(m, studentByUid.get(m.uid))) ? (
+            <CompactStudentDotLegend />
+          ) : null}
           <ul className="divide-y divide-slate-100 md:hidden">
             {filteredStaff.map((member) => {
               const memberStudent = buildFallbackStudent(member);
               const isPresentToday = memberStudent.lastCheckInDate === today;
+              const hideDot = isStaffMemberPoloExempt(member, memberStudent);
               const canMarkAttendance =
                 member.active &&
                 canStaffManageStudentAttendance(userProfile, memberStudent, {
@@ -740,6 +757,8 @@ export function AdminProfessorsPage() {
                   student={memberStudent}
                   billingSettings={billingSettings}
                   isPresentToday={isPresentToday}
+                  showRoleBadge
+                  hidePaymentStatus={hideDot}
                   canLaunchAttendance={canMarkAttendance}
                   onLaunchAttendance={() =>
                     setManualAttendanceMember({
@@ -1515,6 +1534,25 @@ export function AdminProfessorsPage() {
           void loadData();
         }}
       />
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-end">{actionButtons}</div>
+        {staffContent}
+      </div>
+    );
+  }
+
+  return (
+    <AppShell
+      title="Usuários & Cargos"
+      subtitle="Equipe da rede (Desenvolvedor, Administrador, Professores e Monitores). Promova alunos cadastrados ou gerencie cargos."
+      actions={actionButtons}
+    >
+      {staffContent}
     </AppShell>
   );
 }

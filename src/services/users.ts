@@ -200,6 +200,48 @@ export async function listMonitorsByPolo(poloId: string): Promise<UserProfile[]>
     .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 }
 
+export async function listProfessorsByPolo(poloId: string): Promise<UserProfile[]> {
+  const firestore = getDb();
+  const poloSnap = await getDoc(doc(firestore, 'polos', poloId));
+  if (!poloSnap.exists()) return [];
+
+  const poloData = poloSnap.data();
+  const rawProfIds = Array.isArray(poloData.professorIds)
+    ? (poloData.professorIds as string[])
+    : [];
+  const rawSummaries = Array.isArray(poloData.professorSummaries)
+    ? (poloData.professorSummaries as Array<{ uid?: string; name?: string }>)
+    : [];
+
+  const uidSet = new Set<string>();
+  rawProfIds.forEach((uid) => {
+    if (typeof uid === 'string' && uid) uidSet.add(uid);
+  });
+  rawSummaries.forEach((s) => {
+    if (s && typeof s.uid === 'string' && s.uid) uidSet.add(s.uid);
+  });
+
+  if (uidSet.size === 0) {
+    return [];
+  }
+
+  const profiles = await Promise.all(
+    Array.from(uidSet).map((uid) => getUserProfile(uid).catch(() => null)),
+  );
+
+  return profiles
+    .filter(
+      (profile): profile is UserProfile =>
+        profile !== null &&
+        profile.active &&
+        (profile.role === 'professor' ||
+          profile.role === 'admin' ||
+          profile.role === 'developer') &&
+        profile.poloIds.includes(poloId),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+}
+
 /**
  * Cria uma conta de Professor, Admin ou Developer no Auth (via app secundário)
  * e grava em users/{uid} + sincroniza polos selecionados.
@@ -534,6 +576,8 @@ export async function deleteStaffUserPermanently(
 ): Promise<{ authDeleted: boolean }> {
   const cfResult = await tryCallDeleteUserPermanently({
     targetUid: targetUser.uid,
+    studentId: targetUser.uid,
+    email: targetUser.email,
   });
   if (cfResult.usedCloudFunction) {
     return { authDeleted: cfResult.authDeleted };

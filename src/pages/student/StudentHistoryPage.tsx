@@ -10,22 +10,25 @@ import { formatBRL } from '../../lib/currency';
 import { formatDateBR, formatMonthBR } from '../../lib/dates';
 import { listStudentAttendances } from '../../services/attendance';
 import { listStudentPayments } from '../../services/payments';
+import { getPolosByIds } from '../../services/polos';
 import { listBeltHistory } from '../../services/students';
-import type { Attendance, BeltHistoryEntry, Payment } from '../../types/models';
+import type { Attendance, BeltHistoryEntry, Payment, Polo } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { BeltBadge } from '../../components/ui/BeltBadge';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { PaymentStatusBadge } from '../../components/ui/StatusBadge';
 
 export function StudentHistoryPage() {
-  const { user, studentProfile } = useAuth();
+  const { user, studentProfile, isPoloBillingExempt } = useAuth();
   const [belts, setBelts] = useState<BeltHistoryEntry[]>([]);
   const [attendances, setAttendances] = useState<Attendance[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [polo, setPolo] = useState<Polo | null>(null);
   const [loading, setLoading] = useState(true);
 
   const studentId = studentProfile?.id ?? '';
   const studentUidField = studentProfile?.uid ?? null;
+  const studentPoloId = studentProfile?.poloId ?? '';
 
   useEffect(() => {
     if (!studentId) return;
@@ -37,26 +40,36 @@ export function StudentHistoryPage() {
     Promise.all([
       listBeltHistory(studentId).catch(() => []),
       listStudentAttendances(studentId, 60, { studentUid }).catch(() => []),
-      listStudentPayments(studentId, { studentUid }).catch(() => []),
-    ]).then(([b, a, p]) => {
+      !isPoloBillingExempt
+        ? listStudentPayments(studentId, { studentUid }).catch(() => [])
+        : Promise.resolve([]),
+      studentPoloId ? getPolosByIds([studentPoloId]).catch(() => []) : Promise.resolve([]),
+    ]).then(([b, a, p, polosList]) => {
       if (!active) return;
       setBelts(b);
       setAttendances(a);
       setPayments(p);
+      setPolo(polosList[0] ?? null);
       setLoading(false);
     });
 
     return () => {
       active = false;
     };
-  }, [studentId, studentUidField, user?.uid]);
+  }, [studentId, studentUidField, studentPoloId, user?.uid, isPoloBillingExempt]);
 
   if (!studentProfile) return null;
+
+  const hideBilling = isPoloBillingExempt || Boolean(polo?.isBillingExempt);
 
   return (
     <AppShell
       title="Meu Histórico"
-      subtitle="Graduações anteriores, presenças registradas e mensalidades"
+      subtitle={
+        hideBilling
+          ? 'Graduações anteriores e presenças registradas'
+          : 'Graduações anteriores, presenças registradas e mensalidades'
+      }
     >
       {loading ? (
         <CardSkeleton rows={5} />
@@ -155,47 +168,49 @@ export function StudentHistoryPage() {
             )}
           </section>
 
-          {/* Mensalidades */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="mb-4 flex items-center gap-2">
-              <CreditCard className="h-5 w-5 text-slate-700" />
-              <h2 className="text-base font-bold text-slate-900">Minhas Mensalidades</h2>
-            </div>
-
-            {payments.length === 0 ? (
-              <p className="text-sm text-slate-500">Nenhuma cobrança lançada no sistema.</p>
-            ) : (
-              <div className="space-y-2.5">
-                {payments.map((pay) => (
-                  <div
-                    key={pay.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm"
-                  >
-                    <div>
-                      <p className="font-bold text-slate-900">
-                        {formatMonthBR(pay.referenceMonth)}
-                      </p>
-                      <p className="tabular-nums text-xs text-slate-500">
-                        Vencimento: {formatDateBR(pay.dueDate)}
-                        {pay.paidAt ? ` • Pago em ${formatDateBR(pay.paidAt)}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      {pay.method ? (
-                        <span className="text-xs font-medium text-slate-600">
-                          {PAYMENT_METHOD_LABELS[pay.method]}
-                        </span>
-                      ) : null}
-                      <span className="tabular-nums font-bold text-slate-900">
-                        {formatBRL(pay.amount)}
-                      </span>
-                      <PaymentStatusBadge status={pay.status} />
-                    </div>
-                  </div>
-                ))}
+          {/* Mensalidades (oculto em polos isentos) */}
+          {!hideBilling ? (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <div className="mb-4 flex items-center gap-2">
+                <CreditCard className="h-5 w-5 text-slate-700" />
+                <h2 className="text-base font-bold text-slate-900">Minhas Mensalidades</h2>
               </div>
-            )}
-          </section>
+
+              {payments.length === 0 ? (
+                <p className="text-sm text-slate-500">Nenhuma cobrança lançada no sistema.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {payments.map((pay) => (
+                    <div
+                      key={pay.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm"
+                    >
+                      <div>
+                        <p className="font-bold text-slate-900">
+                          {formatMonthBR(pay.referenceMonth)}
+                        </p>
+                        <p className="tabular-nums text-xs text-slate-500">
+                          Vencimento: {formatDateBR(pay.dueDate)}
+                          {pay.paidAt ? ` • Pago em ${formatDateBR(pay.paidAt)}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {pay.method ? (
+                          <span className="text-xs font-medium text-slate-600">
+                            {PAYMENT_METHOD_LABELS[pay.method]}
+                          </span>
+                        ) : null}
+                        <span className="tabular-nums font-bold text-slate-900">
+                          {formatBRL(pay.amount)}
+                        </span>
+                        <PaymentStatusBadge status={pay.status} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : null}
         </div>
       )}
     </AppShell>

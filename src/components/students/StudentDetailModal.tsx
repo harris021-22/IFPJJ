@@ -20,7 +20,12 @@ import {
   getAttendanceMethodBadge,
 } from '../../lib/attendance';
 import { formatBRL } from '../../lib/currency';
-import { formatDateBR, formatDurationSince, formatMonthBR } from '../../lib/dates';
+import {
+  formatDateBR,
+  formatDurationSince,
+  formatMonthBR,
+  isAdultFromBirthDate,
+} from '../../lib/dates';
 import { listStudentAttendances, undoAttendance } from '../../services/attendance';
 import { listStudentPayments } from '../../services/payments';
 import { listBeltHistory } from '../../services/students';
@@ -39,6 +44,7 @@ interface StudentDetailModalProps {
   poloName: string;
   polos?: Polo[];
   defaultPoloId?: string;
+  isPoloExempt?: boolean;
   memberRole?: UserRole | null;
   canManage: boolean;
   canManageFinance: boolean;
@@ -60,6 +66,7 @@ export function StudentDetailModal({
   poloName,
   polos = [],
   defaultPoloId,
+  isPoloExempt,
   memberRole,
   canManage,
   canManageFinance,
@@ -112,6 +119,12 @@ export function StudentDetailModal({
     student?.lastCheckInDate,
   ]);
 
+  const resolvedPoloExempt = Boolean(
+    isPoloExempt ??
+      (student?.poloId ? polos.find((p) => p.id === student.poloId)?.isBillingExempt : false),
+  );
+  const showFinanceUi = canManageFinance && !resolvedPoloExempt;
+
   useEffect(() => {
     if (!open || !student) return;
     let active = true;
@@ -120,7 +133,7 @@ export function StudentDetailModal({
     Promise.all([
       listBeltHistory(student.id).catch(() => []),
       listStudentAttendances(student.id, 30, { poloId: scopedPoloId }).catch(() => []),
-      canManageFinance
+      showFinanceUi
         ? listStudentPayments(student.id, { poloId: scopedPoloId }).catch(() => [])
         : Promise.resolve([]),
     ]).then(([belts, atts, pays]) => {
@@ -134,7 +147,7 @@ export function StudentDetailModal({
     return () => {
       active = false;
     };
-  }, [open, student, canManageFinance, scopedPoloId]);
+  }, [open, student, showFinanceUi, scopedPoloId]);
 
   if (!student) return null;
 
@@ -161,7 +174,9 @@ export function StudentDetailModal({
             <div className="flex flex-wrap items-center gap-2">
               {isStaff && resolvedRole ? <RoleBadge role={resolvedRole} /> : null}
               <StudentStatusBadge status={student.status} />
-              <PaymentStatusBadge status={student.paymentStatus} />
+              {!resolvedPoloExempt ? (
+                <PaymentStatusBadge status={student.paymentStatus} />
+              ) : null}
               <BeltBadge belt={student.currentBelt} stripes={student.stripes} />
             </div>
           </div>
@@ -216,7 +231,7 @@ export function StudentDetailModal({
                   {restoringHistory ? 'Restaurando...' : 'Restaurar Histórico'}
                 </button>
               ) : null}
-              {canManage && canManageFinance && onQuickPay ? (
+              {canManage && showFinanceUi && onQuickPay ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -284,7 +299,13 @@ export function StudentDetailModal({
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <ShieldAlert className="h-4 w-4 text-slate-400" />
-            <span>Emergência: {student.emergencyContact || 'Não informado'}</span>
+            <span>
+              Emergência:{' '}
+              {student.emergencyContact ||
+                (isAdultFromBirthDate(student.birthDate)
+                  ? 'Opcional (maior de 18 anos)'
+                  : 'Não informado')}
+            </span>
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <Scale className="h-4 w-4 text-slate-400" />
@@ -470,8 +491,8 @@ export function StudentDetailModal({
           </div>
         )}
 
-        {/* Pagamentos recentes (somente Professor/Admin/Dev) */}
-        {canManageFinance ? (
+        {/* Pagamentos recentes (somente Professor/Admin/Dev e polos não isentos) */}
+        {showFinanceUi ? (
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="mb-3 flex items-center gap-2">
               <CreditCard className="h-4 w-4 text-slate-700" />

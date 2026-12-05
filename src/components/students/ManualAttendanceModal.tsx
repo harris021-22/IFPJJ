@@ -242,13 +242,18 @@ export function ManualAttendanceModal({
     });
   }, [schedules, date]);
 
+  const isActivePoloExempt = useMemo(() => {
+    const targetPoloId = activePoloId || activeStudent?.poloId || '';
+    return Boolean(targetPoloId && polos.find((p) => p.id === targetPoloId)?.isBillingExempt);
+  }, [polos, activePoloId, activeStudent?.poloId]);
+
   const billingWarning = useMemo(() => {
-    if (!activeStudent) return null;
+    if (!activeStudent || isActivePoloExempt) return null;
     return getManualAttendanceBillingWarning({
       student: activeStudent,
       billingSettings,
     });
-  }, [activeStudent, billingSettings]);
+  }, [activeStudent, billingSettings, isActivePoloExempt]);
 
   const isRetroactive = Boolean(date && date < today);
   const isBeforeCurrentBelt = Boolean(
@@ -457,7 +462,9 @@ export function ManualAttendanceModal({
                   stripes={activeStudent.stripes}
                   compact
                 />
-                <PaymentStatusBadge status={activeStudent.paymentStatus} />
+                {!isActivePoloExempt ? (
+                  <PaymentStatusBadge status={activeStudent.paymentStatus} />
+                ) : null}
               </div>
             </div>
 

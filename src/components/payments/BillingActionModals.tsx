@@ -5,13 +5,9 @@ import { BRAND } from '../../config/brand';
 import { getBrasiliaDateParts } from '../../lib/billing';
 import {
   cashPaymentSchema,
-  manualOverrideSchema,
   planSchema,
-  scholarshipSchema,
   type CashPaymentFormValues,
-  type ManualOverrideFormValues,
   type PlanFormValues,
-  type ScholarshipFormValues,
 } from '../../schemas/billing';
 import type { Plan, Polo } from '../../types/models';
 import { Modal } from '../ui/Modal';
@@ -212,7 +208,6 @@ interface CashPaymentModalProps {
   memberName: string;
   defaultAmount: number;
   defaultMonth?: string;
-  isProfessorActor: boolean;
   onConfirm: (values: CashPaymentFormValues) => Promise<void>;
 }
 
@@ -222,7 +217,6 @@ export function CashPaymentModal({
   memberName,
   defaultAmount,
   defaultMonth,
-  isProfessorActor,
   onConfirm,
 }: CashPaymentModalProps) {
   const currentMonth = defaultMonth || getBrasiliaDateParts().yyyyMm;
@@ -260,13 +254,6 @@ export function CashPaymentModal({
       size="md"
     >
       <form onSubmit={handleSubmit(submit)} className="space-y-4">
-        {isProfessorActor ? (
-          <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-            Esta baixa libera o check-in do aluno na hora e registra o valor como{' '}
-            <strong>pendente de repasse em dinheiro</strong> para conferência do Administrador.
-          </p>
-        ) : null}
-
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -321,169 +308,6 @@ export function CashPaymentModal({
             className="min-h-11 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
             {isSubmitting ? 'Salvando...' : 'Confirmar Dinheiro'}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-interface ScholarshipModalProps {
-  open: boolean;
-  onClose: () => void;
-  memberName: string;
-  onConfirm: (values: ScholarshipFormValues) => Promise<void>;
-}
-
-export function ScholarshipModal({
-  open,
-  onClose,
-  memberName,
-  onConfirm,
-}: ScholarshipModalProps) {
-  const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors, isSubmitting },
-  } = useForm<ScholarshipFormValues>({
-    resolver: zodResolver(scholarshipSchema),
-    defaultValues: { reason: '' },
-  });
-
-  useEffect(() => {
-    if (open) reset({ reason: '' });
-  }, [open, reset]);
-
-  const submit = async (values: ScholarshipFormValues) => {
-    await onConfirm(values);
-    onClose();
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Conceder Bolsa (Isenção)"
-      subtitle={memberName}
-      size="md"
-    >
-      <form onSubmit={handleSubmit(submit)} className="space-y-4">
-        <p className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
-          Membros bolsistas têm check-in liberado automaticamente e não recebem cobrança mensal. Se
-          houver assinatura recorrente no cartão, ela será cancelada automaticamente.
-        </p>
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-700">
-            Motivo da Bolsa *
-          </label>
-          <input
-            type="text"
-            {...register('reason')}
-            placeholder="Ex: Atleta bolsista / Projeto social / Auxiliar"
-            className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
-          />
-          {errors.reason ? <p className="mt-1 text-xs text-red-600">{errors.reason.message}</p> : null}
-        </div>
-        <div className="flex justify-end gap-3 border-t border-slate-200 pt-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700"
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="min-h-11 rounded-xl bg-blue-600 px-5 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60"
-          >
-            {isSubmitting ? 'Salvando...' : 'Confirmar Bolsista'}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-interface ManualOverrideModalProps {
-  open: boolean;
-  onClose: () => void;
-  memberName: string;
-  onConfirm: (values: ManualOverrideFormValues) => Promise<void>;
-}
-
-export function ManualOverrideModal({
-  open,
-  onClose,
-  memberName,
-  onConfirm,
-}: ManualOverrideModalProps) {
-  const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors, isSubmitting },
-  } = useForm<ManualOverrideFormValues>({
-    resolver: zodResolver(manualOverrideSchema),
-    defaultValues: { days: 2, reason: '' },
-  });
-
-  useEffect(() => {
-    if (open) reset({ days: 2, reason: '' });
-  }, [open, reset]);
-
-  const submit = async (values: ManualOverrideFormValues) => {
-    await onConfirm(values);
-    onClose();
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Liberação Temporária de Check-in"
-      subtitle={memberName}
-      size="md"
-    >
-      <form onSubmit={handleSubmit(submit)} className="space-y-4">
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-700">
-            Dias liberados (1 a 30) *
-          </label>
-          <input
-            type="number"
-            min={1}
-            max={30}
-            {...register('days', { valueAsNumber: true })}
-            className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
-          />
-          {errors.days ? <p className="mt-1 text-xs text-red-600">{errors.days.message}</p> : null}
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-700">Motivo *</label>
-          <input
-            type="text"
-            {...register('reason')}
-            placeholder="Ex: Combinado pagamento na sexta-feira"
-            className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
-          />
-          {errors.reason ? <p className="mt-1 text-xs text-red-600">{errors.reason.message}</p> : null}
-        </div>
-        <div className="flex justify-end gap-3 border-t border-slate-200 pt-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700"
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="min-h-11 rounded-xl bg-[#0F172A] px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
-          >
-            {isSubmitting ? 'Liberando...' : 'Liberar Temporariamente'}
           </button>
         </div>
       </form>

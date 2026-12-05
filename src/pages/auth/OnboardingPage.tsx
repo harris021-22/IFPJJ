@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { LogOut, Send } from 'lucide-react';
+import { Camera, LogOut, Send } from 'lucide-react';
 import { BELT_OPTIONS, BRAND } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
-import { getTodayDateString } from '../../lib/dates';
+import { compressAvatarImage } from '../../lib/avatar';
+import {
+  getTodayDateString,
+  isAdultFromBirthDate,
+  isMinorFromBirthDate,
+} from '../../lib/dates';
 import {
   studentOnboardingSchema,
   type StudentOnboardingValues,
@@ -12,13 +17,16 @@ import {
 import { listActivePolos } from '../../services/polos';
 import { submitStudentOnboarding } from '../../services/students';
 import type { Polo } from '../../types/models';
+import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
 export function OnboardingPage() {
   const { user, userProfile, logout, setStudentProfileDirect } = useAuth();
   const { showToast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [polos, setPolos] = useState<Polo[]>([]);
   const [loadingPolos, setLoadingPolos] = useState(true);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
 
   const today = getTodayDateString();
 
@@ -27,14 +35,16 @@ export function OnboardingPage() {
     handleSubmit,
     watch,
     setValue,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<StudentOnboardingValues>({
     resolver: zodResolver(studentOnboardingSchema),
     defaultValues: {
+      photoUrl: userProfile?.photoUrl ?? '',
       fullName: userProfile?.name || '',
       email: userProfile?.email || user?.email || '',
       phone: '',
-      birthDate: '2000-01-01',
+      birthDate: '',
       emergencyContact: '',
       poloId: '',
       professorId: '',
@@ -92,6 +102,36 @@ export function OnboardingPage() {
     }
   }, [professorOptions, setValue, watch]);
 
+  const watchedPhotoUrl = watch('photoUrl');
+  const watchedFullName = watch('fullName');
+  const watchedBirthDate = watch('birthDate');
+  const isMinor = isMinorFromBirthDate(watchedBirthDate);
+  const isAdult = isAdultFromBirthDate(watchedBirthDate);
+
+  useEffect(() => {
+    if (!isMinor && errors.emergencyContact) {
+      clearErrors('emergencyContact');
+    }
+  }, [isMinor, errors.emergencyContact, clearErrors]);
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setProcessingPhoto(true);
+    try {
+      const compressed = await compressAvatarImage(file);
+      setValue('photoUrl', compressed, { shouldValidate: true });
+      showToast('Foto carregada com sucesso!', 'success');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao processar a imagem.';
+      showToast(msg, 'error');
+    } finally {
+      setProcessingPhoto(false);
+    }
+  };
+
   const onSubmit = async (values: StudentOnboardingValues) => {
     if (!user) return;
     try {
@@ -142,6 +182,63 @@ export function OnboardingPage() {
           </div>
         ) : (
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            <input type="hidden" {...register('photoUrl')} />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+
+            <div
+              className={`rounded-2xl border p-4 ${
+                errors.photoUrl
+                  ? 'border-red-300 bg-red-50/50'
+                  : 'border-slate-200 bg-slate-50/80'
+              }`}
+            >
+              <div className="flex flex-col items-center gap-4 sm:flex-row">
+                <StudentAvatar
+                  name={watchedFullName || userProfile?.name || 'Aluno'}
+                  photoUrl={watchedPhotoUrl || null}
+                  size="xl"
+                />
+                <div className="flex-1 text-center sm:text-left">
+                  <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                    <span className="text-sm font-bold text-slate-900">Foto de Perfil *</span>
+                    <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold text-[#C81E1E]">
+                      Obrigatória
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    Envie uma foto nítida do seu rosto. Ela aparecerá no seu perfil e ajudará o
+                    professor a identificar você na aprovação.
+                  </p>
+                  <div className="mt-3 flex flex-wrap justify-center gap-2 sm:justify-start">
+                    <button
+                      type="button"
+                      disabled={processingPhoto}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#0F172A] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      <Camera className="h-4 w-4" />
+                      {processingPhoto
+                        ? 'Processando foto...'
+                        : watchedPhotoUrl
+                          ? 'Trocar Foto'
+                          : 'Escolher / Tirar Foto'}
+                    </button>
+                  </div>
+                  {errors.photoUrl ? (
+                    <p className="mt-2 text-xs font-semibold text-red-600">
+                      {errors.photoUrl.message}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -200,17 +297,31 @@ export function OnboardingPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Contato de Emergência *
+                  {isMinor
+                    ? 'Contato de Emergência *'
+                    : isAdult
+                      ? 'Contato de Emergência (opcional)'
+                      : 'Contato de Emergência'}
                 </label>
                 <input
                   type="text"
                   {...register('emergencyContact')}
-                  placeholder="Nome e telefone"
+                  placeholder={
+                    isMinor
+                      ? 'Nome e telefone do responsável'
+                      : 'Nome e telefone (opcional para maiores de 18 anos)'
+                  }
                   className="min-h-11 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900"
                 />
                 {errors.emergencyContact ? (
                   <p className="mt-1 text-xs text-red-600">{errors.emergencyContact.message}</p>
-                ) : null}
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {isAdult
+                      ? 'Opcional para maiores de 18 anos.'
+                      : 'Obrigatório apenas para menores de 18 anos.'}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -295,7 +406,7 @@ export function OnboardingPage() {
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || processingPhoto}
               className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-3 text-sm font-bold text-white hover:bg-[#9B1C1C] disabled:opacity-60"
             >
               <Send className="h-4 w-4" />

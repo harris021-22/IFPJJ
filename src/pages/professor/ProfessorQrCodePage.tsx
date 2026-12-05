@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock,
   Check,
@@ -42,12 +42,21 @@ import { AppShell } from '../../components/layout/AppShell';
 import { DailyQrDisplay } from '../../components/qr/DailyQrDisplay';
 import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { HubTabs } from '../../components/ui/HubTabs';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { useToast } from '../../components/ui/Toast';
+import { StaffCheckInPage } from './StaffCheckInPage';
+
+type QrHubTab = 'chamada' | 'meu-checkin';
 
 export function ProfessorQrCodePage() {
   const { userProfile } = useAuth();
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: QrHubTab =
+    searchParams.get('tab') === 'meu-checkin' ? 'meu-checkin' : 'chamada';
+  const isGlobalManager =
+    userProfile?.role === 'admin' || userProfile?.role === 'developer';
   const isMonitor = userProfile?.role === 'monitor';
   const canManageSchedules = !isMonitor;
   const canApproveCheckIn = true;
@@ -311,21 +320,27 @@ export function ProfessorQrCodePage() {
     }
   };
 
+  const handleTabChange = (nextTab: QrHubTab) => {
+    setSearchParams(nextTab === 'chamada' ? {} : { tab: nextTab }, { replace: true });
+  };
+
   return (
     <AppShell
-      title="Presença & QR Code"
+      title="Presença & Check-in"
       subtitle={
-        selectedPolo
-          ? `${selectedPolo.name} • Aprove check-ins da aula ou exiba o QR Code diário`
-          : 'Controle de presença do polo'
+        activeTab === 'meu-checkin'
+          ? 'Registre seu próprio treino com aprovação automática'
+          : selectedPolo
+            ? `${selectedPolo.name} • Aprove check-ins da aula ou exiba o QR Code diário`
+            : 'Controle de presença do polo'
       }
-      polos={polos}
-      selectedPoloId={selectedPoloId}
-      onSelectPolo={setSelectedPoloId}
+      polos={activeTab === 'chamada' ? polos : undefined}
+      selectedPoloId={activeTab === 'chamada' ? selectedPoloId : undefined}
+      onSelectPolo={activeTab === 'chamada' ? setSelectedPoloId : undefined}
       actions={
-        canManageSchedules ? (
+        activeTab === 'chamada' && canManageSchedules ? (
           <Link
-            to="/professor/horarios"
+            to={isGlobalManager ? '/admin/polos?tab=horarios' : '/professor/horarios'}
             className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
           >
             <CalendarClock className="h-4 w-4 text-[#C81E1E]" />
@@ -334,7 +349,25 @@ export function ProfessorQrCodePage() {
         ) : undefined
       }
     >
-      {loadingPolos || loadingQr ? (
+      <HubTabs
+        tabs={[
+          {
+            id: 'chamada',
+            label: 'Chamada & QR Code',
+            icon: QrCode,
+            badge: pendingRequests.length,
+          },
+          { id: 'meu-checkin', label: 'Meu Check-in', icon: CheckCircle2 },
+        ]}
+        activeTab={activeTab}
+        onChange={handleTabChange}
+      />
+
+      {activeTab === 'meu-checkin' ? (
+        <StaffCheckInPage embedded />
+      ) : (
+        <>
+          {loadingPolos || loadingQr ? (
         <CardSkeleton rows={4} />
       ) : !selectedPolo ? (
         <EmptyState
@@ -602,6 +635,8 @@ export function ProfessorQrCodePage() {
           );
         }}
       />
+        </>
+      )}
     </AppShell>
   );
 }

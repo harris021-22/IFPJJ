@@ -157,10 +157,8 @@ export function evaluateMemberCheckInAccess(params: {
   billingSettings?: BillingSettings | null;
   now?: Date;
 }): CheckInAccessEvaluation {
-  const now = params.now ?? new Date();
   const user = params.userProfile ?? null;
   const student = params.studentProfile ?? null;
-  const settings = params.billingSettings ?? null;
 
   if (user && !isPayingRole(user.role)) {
     return {
@@ -169,18 +167,7 @@ export function evaluateMemberCheckInAccess(params: {
       inGracePeriod: false,
       graceEndsAt: null,
       accessValidUntil: null,
-      message: 'Administrador isento de mensalidade.',
-    };
-  }
-
-  if (settings && settings.blockCheckInWhenOverdue === false) {
-    return {
-      allowed: true,
-      state: 'liberado',
-      inGracePeriod: false,
-      graceEndsAt: null,
-      accessValidUntil: null,
-      message: 'Check-in liberado pela configuração da academia.',
+      message: 'Acesso liberado (Isento / Bolsista).',
     };
   }
 
@@ -192,21 +179,7 @@ export function evaluateMemberCheckInAccess(params: {
       inGracePeriod: false,
       graceEndsAt: null,
       accessValidUntil: null,
-      message: 'Acesso liberado (Bolsista / Isento).',
-    };
-  }
-
-  const overrideUntil = toDateSafe(
-    user?.manualAccessOverrideUntil ?? student?.manualAccessOverrideUntil ?? null,
-  );
-  if (overrideUntil && now <= overrideUntil) {
-    return {
-      allowed: true,
-      state: 'override_admin',
-      inGracePeriod: false,
-      graceEndsAt: overrideUntil,
-      accessValidUntil: overrideUntil,
-      message: 'Acesso liberado temporariamente pela administração.',
+      message: 'Acesso liberado (Isento / Bolsista).',
     };
   }
 
@@ -214,61 +187,12 @@ export function evaluateMemberCheckInAccess(params: {
     user?.accessValidUntil ?? student?.accessValidUntil ?? null,
   );
 
-  if (!accessValidUntil) {
-    return {
-      allowed: false,
-      state: 'bloqueado',
-      inGracePeriod: false,
-      graceEndsAt: null,
-      accessValidUntil: null,
-      message:
-        'Sua mensalidade ainda não foi regularizada. Acesse "Minha Mensalidade" para pagar via Pix ou Cartão e liberar o check-in na hora.',
-    };
-  }
-
-  if (now > accessValidUntil) {
-    return {
-      allowed: false,
-      state: 'bloqueado',
-      inGracePeriod: false,
-      graceEndsAt: accessValidUntil,
-      accessValidUntil,
-      message:
-        'Prazo de tolerância (dia 15) encerrado. Regularize sua mensalidade em "Minha Mensalidade" para liberar o check-in automaticamente.',
-    };
-  }
-
-  const { day, yyyyMm } = getBrasiliaDateParts(now);
-  const dueDay = settings?.dueDay ?? BILLING_DUE_DAY;
-  const graceDay = settings?.graceUntilDay ?? BILLING_GRACE_UNTIL_DAY;
-  const paymentStatus = user?.paymentStatus ?? student?.paymentStatus ?? 'pendente';
-  const sameMonthGraceEnd = getGraceEndDate(yyyyMm, graceDay);
-
-  // Carência: entre o dia 6 e o dia 15 quando o pagamento do mês corrente ainda não consta como pago
-  // e o accessValidUntil expira no dia 15 deste mês.
-  const inGraceWindow =
-    day > dueDay &&
-    day <= graceDay &&
-    paymentStatus !== 'pago' &&
-    Math.abs(accessValidUntil.getTime() - sameMonthGraceEnd.getTime()) <= 24 * 60 * 60 * 1000;
-
-  if (inGraceWindow) {
-    return {
-      allowed: true,
-      state: 'carencia',
-      inGracePeriod: true,
-      graceEndsAt: accessValidUntil,
-      accessValidUntil,
-      message: `Mensalidade vencida no dia ${dueDay}. Você pode treinar até o dia ${graceDay}; após essa data o check-in será bloqueado automaticamente.`,
-    };
-  }
-
   return {
     allowed: true,
     state: 'liberado',
     inGracePeriod: false,
-    graceEndsAt: accessValidUntil,
+    graceEndsAt: null,
     accessValidUntil,
-    message: 'Mensalidade em dia. Bom treino!',
+    message: 'Check-in liberado. Bom treino!',
   };
 }

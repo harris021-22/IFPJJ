@@ -2,7 +2,11 @@ import { useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { BELT_OPTIONS, getMaxStripesForBelt } from '../../config/brand';
-import { getTodayDateString } from '../../lib/dates';
+import {
+  getTodayDateString,
+  isAdultFromBirthDate,
+  isMinorFromBirthDate,
+} from '../../lib/dates';
 import { memberProfileSchema, studentSchema, type StudentFormValues } from '../../schemas/student';
 import type { Polo, Student } from '../../types/models';
 import { Modal } from '../ui/Modal';
@@ -36,6 +40,7 @@ export function StudentFormModal({
     watch,
     setValue,
     reset,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<StudentFormValues>({
     resolver: zodResolver(isStaffMember ? memberProfileSchema : studentSchema),
@@ -120,7 +125,16 @@ export function StudentFormModal({
 
   const selectedPoloId = watch('poloId');
   const watchedBelt = watch('currentBelt');
+  const watchedBirthDate = watch('birthDate');
+  const isMinor = isMinorFromBirthDate(watchedBirthDate);
+  const isAdult = isAdultFromBirthDate(watchedBirthDate);
   const maxStripes = getMaxStripesForBelt(watchedBelt);
+
+  useEffect(() => {
+    if (!isMinor && errors.emergencyContact) {
+      clearErrors('emergencyContact');
+    }
+  }, [isMinor, errors.emergencyContact, clearErrors]);
 
   useEffect(() => {
     const currentStripes = watch('stripes');
@@ -231,17 +245,31 @@ export function StudentFormModal({
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Contato de Emergência *
+              {isMinor
+                ? 'Contato de Emergência *'
+                : isAdult
+                  ? 'Contato de Emergência (opcional)'
+                  : 'Contato de Emergência'}
             </label>
             <input
               type="text"
               {...register('emergencyContact')}
               className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              placeholder="Nome e telefone"
+              placeholder={
+                isMinor
+                  ? 'Nome e telefone do responsável'
+                  : 'Nome e telefone (opcional para >18 anos)'
+              }
             />
             {errors.emergencyContact ? (
               <p className="mt-1 text-xs text-red-600">{errors.emergencyContact.message}</p>
-            ) : null}
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-500">
+                {isAdult
+                  ? 'Opcional para maiores de 18 anos.'
+                  : 'Obrigatório para menores de 18 anos.'}
+              </p>
+            )}
           </div>
 
           <div>
@@ -349,34 +377,40 @@ export function StudentFormModal({
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Situação Financeira
-              </label>
-              <select
-                {...register('paymentStatus')}
-                className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              >
-                <option value="pago">Pago</option>
-                <option value="pendente">Pendente</option>
-                <option value="atrasado">Atrasado</option>
-                <option value="bolsista">Bolsista</option>
-              </select>
+          {!selectedPolo?.isBillingExempt ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Situação Financeira
+                </label>
+                <select
+                  {...register('paymentStatus')}
+                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                >
+                  <option value="pago">Pago</option>
+                  <option value="pendente">Pendente</option>
+                  <option value="atrasado">Atrasado</option>
+                  <option value="bolsista">Bolsista</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Dia Venc. (1–28)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  {...register('dueDay', { valueAsNumber: true })}
+                  className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Dia Venc. (1–28)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={28}
-                {...register('dueDay', { valueAsNumber: true })}
-                className="min-h-11 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
-              />
+          ) : (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-600">
+              Este polo é <strong>isento de mensalidade</strong> — sem cobranças ou status financeiro.
             </div>
-          </div>
+          )}
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">

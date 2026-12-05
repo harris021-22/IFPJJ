@@ -64,6 +64,11 @@ export function LoginPage() {
       const msg = (err as { code?: string })?.code;
       if (msg === 'auth/invalid-credential' || msg === 'auth/wrong-password') {
         showToast('E-mail ou senha incorretos.', 'error');
+      } else if (msg === 'auth/user-not-found' || msg === 'auth/user-disabled') {
+        showToast(
+          'Conta não encontrada ou excluída. Use "Sou Aluno Novo" para criar um novo cadastro.',
+          'error',
+        );
       } else {
         showToast('Não foi possível entrar. Verifique seus dados.', 'error');
       }

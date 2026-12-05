@@ -386,10 +386,7 @@ describe('Presença Manual, Retroativa, Desfazer e Transparência — IFPJJ', ()
 
     expect(
       getStudentFinancialDotInfo({
-        student: makeStudent({
-          paymentStatus: 'atrasado',
-          accessValidUntil: '2026-12-15T23:59:59.999-03:00',
-        }),
+        student: makeStudent({ paymentStatus: 'pendente' }),
         billingSettings,
         now: graceDate,
       }).tone,
@@ -397,10 +394,7 @@ describe('Presença Manual, Retroativa, Desfazer e Transparência — IFPJJ', ()
 
     expect(
       getStudentFinancialDotInfo({
-        student: makeStudent({
-          paymentStatus: 'atrasado',
-          accessValidUntil: '2026-12-15T23:59:59.999-03:00',
-        }),
+        student: makeStudent({ paymentStatus: 'atrasado' }),
         billingSettings,
         now: afterGraceDate,
       }).tone,

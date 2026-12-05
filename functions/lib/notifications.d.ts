@@ -1,9 +1,4 @@
-export type PaymentNotificationStage =
-  | 'due_day'
-  | 'overdue_start'
-  | 'pre_block_2d'
-  | 'pre_block_today'
-  | 'blocked';
+export type PaymentNotificationStage = 'due_day' | 'overdue_start';
 
 export type ScheduleNotificationStage = 'before_30m' | 'at_start';
 
@@ -32,10 +27,20 @@ export interface ScheduleReminderItem {
   id: string;
   poloId: string;
   title: string;
+  professorName?: string;
   daysOfWeek: number[];
   startTime: string;
   endTime: string;
   active: boolean;
+  cancelledDates?: Record<
+    string,
+    {
+      reason?: string | null;
+      cancelledBy?: string;
+      cancelledByName?: string;
+      cancelledAt?: string | null;
+    }
+  >;
 }
 
 export interface EvaluatedScheduleReminder {
@@ -54,7 +59,6 @@ export function toDateSafeServer(value: unknown): Date | null;
 export function getPaymentNotificationStage(
   day: number,
   dueDay?: number,
-  graceDay?: number,
 ): PaymentNotificationStage | null;
 
 export function evaluatePaymentNotificationForMember(params: {
@@ -62,9 +66,15 @@ export function evaluatePaymentNotificationForMember(params: {
   user: Record<string, unknown> | null | undefined;
   student?: Record<string, unknown> | null;
   payment?: Record<string, unknown> | null;
+  polo?: Record<string, unknown> | null;
   settings?: Record<string, unknown> | null;
   now?: Date;
 }): EvaluatedPaymentNotification | null;
+
+export function isScheduleCancelledOnDate(
+  schedule: ScheduleReminderItem | null | undefined,
+  yyyyMmDd: string,
+): boolean;
 
 export function evaluateScheduleRemindersDue(params: {
   schedules: ScheduleReminderItem[];
@@ -77,6 +87,33 @@ export function buildScheduleNotificationContent(params: {
   schedule: Pick<ScheduleReminderItem, 'id' | 'title' | 'startTime' | 'endTime'>;
   poloName?: string;
   stage: ScheduleNotificationStage;
+}): {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+};
+
+export function buildDailyClassDayNotificationContent(params: {
+  poloId: string;
+  poloName?: string;
+  schedules: ScheduleReminderItem[];
+  date: string;
+}): {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+} | null;
+
+export function buildCancelledScheduleNotificationContent(params: {
+  schedule: Pick<ScheduleReminderItem, 'id' | 'title' | 'startTime' | 'endTime' | 'professorName'>;
+  poloName?: string;
+  date: string;
+  cancellation?: {
+    reason?: string | null;
+    cancelledByName?: string | null;
+  } | null;
 }): {
   title: string;
   body: string;

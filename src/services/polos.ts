@@ -26,6 +26,12 @@ function mapPolo(id: string, data: Record<string, unknown>): Polo {
     id,
     name: String(data.name ?? ''),
     address: String(data.address ?? ''),
+    notes: (data.notes as string | null) ?? null,
+    isBillingExempt: Boolean(data.isBillingExempt ?? false),
+    monthlyFee:
+      data.monthlyFee !== undefined && data.monthlyFee !== null
+        ? Number(data.monthlyFee)
+        : null,
     active: Boolean(data.active ?? true),
     professorIds: Array.isArray(data.professorIds) ? (data.professorIds as string[]) : [],
     professorSummaries: Array.isArray(data.professorSummaries)
@@ -88,9 +94,19 @@ export async function createPolo(
 ): Promise<string> {
   const firestore = getDb();
   const professorSummaries = buildProfessorSummaries(values.professorIds, allProfessors);
+  const isBillingExempt = Boolean(values.isBillingExempt ?? false);
+  const monthlyFee = isBillingExempt
+    ? 0
+    : typeof values.monthlyFee === 'number' && Number.isFinite(values.monthlyFee)
+      ? values.monthlyFee
+      : null;
+
   const docRef = await addDoc(collection(firestore, 'polos'), {
     name: values.name,
     address: values.address,
+    notes: values.notes?.trim() || null,
+    isBillingExempt,
+    monthlyFee,
     active: values.active,
     professorIds: values.professorIds,
     professorSummaries,
@@ -124,9 +140,19 @@ export async function updatePolo(
 ): Promise<void> {
   const firestore = getDb();
   const professorSummaries = buildProfessorSummaries(values.professorIds, allProfessors);
+  const isBillingExempt = Boolean(values.isBillingExempt ?? false);
+  const monthlyFee = isBillingExempt
+    ? 0
+    : typeof values.monthlyFee === 'number' && Number.isFinite(values.monthlyFee)
+      ? values.monthlyFee
+      : null;
+
   await updateDoc(doc(firestore, 'polos', poloId), {
     name: values.name,
     address: values.address,
+    notes: values.notes?.trim() || null,
+    isBillingExempt,
+    monthlyFee,
     active: values.active,
     professorIds: values.professorIds,
     professorSummaries,
