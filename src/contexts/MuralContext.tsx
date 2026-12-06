@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -39,10 +40,23 @@ export function MuralProvider({ children }: { children: ReactNode }) {
   const [lastSeenMs, setLastSeenMs] = useState(0);
   const [dismissedSessionId, setDismissedSessionId] = useState<string | null>(null);
 
+  const userProfileRef = useRef(userProfile);
+  const studentProfileRef = useRef(studentProfile);
+  userProfileRef.current = userProfile;
+  studentProfileRef.current = studentProfile;
+
+  const userUid = userProfile?.uid ?? '';
+  const userRole = userProfile?.role ?? null;
+  const userActive = userProfile?.active === true;
+  const userPoloIdsKey = (userProfile?.poloIds ?? []).filter(Boolean).slice().sort().join('|');
+  const studentId = studentProfile?.id ?? '';
+  const studentPoloId = studentProfile?.poloId ?? '';
+  const studentStatus = studentProfile?.status ?? null;
+
   const canAccessMural =
-    Boolean(userProfile?.uid) &&
-    userProfile?.active === true &&
-    (userProfile.role !== 'aluno' || studentProfile?.status === 'ativo');
+    Boolean(userUid) &&
+    userActive &&
+    (userRole !== 'aluno' || studentStatus === 'ativo');
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -52,7 +66,9 @@ export function MuralProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!canAccessMural || !userProfile) {
+    const currentUser = userProfileRef.current;
+    const currentStudent = studentProfileRef.current;
+    if (!canAccessMural || !currentUser) {
       setRawNotices([]);
       setLoading(false);
       setLastSeenMs(0);
@@ -62,12 +78,12 @@ export function MuralProvider({ children }: { children: ReactNode }) {
 
     setLoading(true);
     setNowMs(Date.now());
-    setLastSeenMs(getMuralLastSeenMs(userProfile.uid));
-    setDismissedSessionId(getDismissedSessionNoticeId(userProfile.uid));
+    setLastSeenMs(getMuralLastSeenMs(currentUser.uid));
+    setDismissedSessionId(getDismissedSessionNoticeId(currentUser.uid));
 
     const unsub = subscribeUserMuralNotices(
-      userProfile,
-      studentProfile,
+      currentUser,
+      currentStudent,
       (list) => {
         setRawNotices(list);
         setLoading(false);
@@ -78,7 +94,7 @@ export function MuralProvider({ children }: { children: ReactNode }) {
     );
 
     return () => unsub();
-  }, [canAccessMural, userProfile, studentProfile]);
+  }, [canAccessMural, userUid, userRole, userActive, userPoloIdsKey, studentId, studentPoloId, studentStatus]);
 
   const notices = useMemo(
     () => rawNotices.filter((n) => !isNoticeExpired(n, nowMs)),

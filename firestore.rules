@@ -79,6 +79,23 @@ service cloud.firestore {
       return isActiveUser();
     }
 
+    function isValidPhotoUrl(photo) {
+      return photo == null
+        || (
+          photo is string
+          && (
+            (
+              photo.size() <= 1024
+              && photo.matches('^https://firebasestorage\\.googleapis\\.com/.*')
+            )
+            || (
+              photo.size() <= 200000
+              && photo.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
+            )
+          )
+        );
+    }
+
     // ---------- Coleção users/{uid} ----------
 
     match /users/{uid} {
@@ -210,14 +227,7 @@ service cloud.firestore {
               && request.resource.data.notificationPreferences.get('schedules', true) is bool
             )
           )
-          && (
-            request.resource.data.get('photoUrl', null) == null
-            || (
-              request.resource.data.get('photoUrl', null) is string
-              && request.resource.data.get('photoUrl', null).size() <= 200000
-              && request.resource.data.get('photoUrl', null).matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
-            )
-          )
+          && isValidPhotoUrl(request.resource.data.get('photoUrl', null))
         )
       );
 
@@ -362,14 +372,7 @@ service cloud.firestore {
           'emergencyContact',
           'updatedAt'
         ])
-        && (
-          photo == null
-          || (
-            photo is string
-            && photo.size() <= 200000
-            && photo.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
-          )
-        )
+        && isValidPhotoUrl(photo)
         && (weight == null || (weight is number && weight >= 15 && weight <= 300))
         && (height == null || (height is number && height >= 80 && height <= 250))
         && (phone == null || (phone is string && phone.size() <= 40))

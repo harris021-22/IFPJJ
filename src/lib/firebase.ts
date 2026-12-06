@@ -10,6 +10,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, getFirestore, type Firestore } from 'firebase/firestore';
 import { getFunctions, httpsCallable, type Functions } from 'firebase/functions';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() ?? '',
@@ -38,6 +39,7 @@ export const isFirebaseConfigured =
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
+let storage: FirebaseStorage | null = null;
 let functions: Functions | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
 
@@ -45,12 +47,13 @@ if (isFirebaseConfigured) {
   app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   auth = getAuth(app);
   db = getFirestore(app);
+  storage = firebaseConfig.storageBucket ? getStorage(app) : null;
   functions = getFunctions(app, 'southamerica-east1');
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
 }
 
-export { app, auth, db, functions, googleProvider };
+export { app, auth, db, storage, functions, googleProvider };
 
 /**
  * Tenta excluir o usuário via Cloud Function (Firestore + Firebase Auth).

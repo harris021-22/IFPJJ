@@ -6,8 +6,7 @@ import { formatDateBR, isAdultFromBirthDate } from '../../lib/dates';
 import {
   approveStudent,
   deleteStudent,
-  listAllStudents,
-  listStudentsByPolo,
+  listPendingApprovalStudents,
   rejectStudent,
 } from '../../services/students';
 import type { Student } from '../../types/models';
@@ -43,10 +42,10 @@ export function ProfessorApprovalsPage({
     if (!isGlobalManager && !selectedPoloId) return;
     setLoading(true);
     try {
-      const all = isGlobalManager
-        ? await listAllStudents()
-        : await listStudentsByPolo(selectedPoloId);
-      setPendingStudents(all.filter((s) => s.status === 'pendente_aprovacao'));
+      const pending = await listPendingApprovalStudents(
+        isGlobalManager ? undefined : selectedPoloId,
+      );
+      setPendingStudents(pending);
     } catch {
       showToast('Erro ao carregar pré-cadastros.', 'error');
     } finally {

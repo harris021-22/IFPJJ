@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePushNotifications } from '../../contexts/PushNotificationsContext';
-import { compressAvatarImage } from '../../lib/avatar';
+import {
+  isBase64ImageUrl,
+  uploadAvatarDataUrl,
+  uploadUserAvatar,
+} from '../../lib/avatar';
 import {
   formatDateBR,
   formatDurationSince,
@@ -178,9 +182,9 @@ export function StudentProfilePage() {
 
     setProcessingPhoto(true);
     try {
-      const compressed = await compressAvatarImage(file);
-      setPhotoUrl(compressed);
-      setValue('photoUrl', compressed, { shouldValidate: true });
+      const uploadedUrl = await uploadUserAvatar(userProfile.uid, file);
+      setPhotoUrl(uploadedUrl);
+      setValue('photoUrl', uploadedUrl, { shouldValidate: true });
       setStaffPhotoError(null);
       showToast('Foto carregada! Clique em "Salvar" para confirmar.', 'info');
     } catch (err: unknown) {
@@ -192,7 +196,7 @@ export function StudentProfilePage() {
   };
 
   const handleSaveStudentAndUser = async (values: StudentSelfProfileFormValues) => {
-    const resolvedPhotoToSave = photoUrl?.trim() || values.photoUrl.trim();
+    let resolvedPhotoToSave = photoUrl?.trim() || values.photoUrl.trim();
     if (!resolvedPhotoToSave) {
       showToast('Escolha uma foto de perfil obrigatória para continuar.', 'error');
       return;
@@ -209,6 +213,18 @@ export function StudentProfilePage() {
     const trimmedEmergency = values.emergencyContact.trim();
 
     try {
+      if (isBase64ImageUrl(resolvedPhotoToSave)) {
+        try {
+          resolvedPhotoToSave = await uploadAvatarDataUrl(
+            userProfile.uid,
+            resolvedPhotoToSave,
+          );
+          setPhotoUrl(resolvedPhotoToSave);
+          setValue('photoUrl', resolvedPhotoToSave);
+        } catch {
+          // Mantém Data URL caso o upload falhe de forma transitória
+        }
+      }
       await updateUserPhoto(userProfile.uid, resolvedPhotoToSave);
       if (activeStudent) {
         await updateStudentSelfProfile(activeStudent.id, {
@@ -244,14 +260,26 @@ export function StudentProfilePage() {
   };
 
   const handleSaveStaffPhotoOnly = async () => {
-    if (!photoUrl?.trim()) {
+    let resolvedPhotoToSave = photoUrl?.trim() ?? '';
+    if (!resolvedPhotoToSave) {
       setStaffPhotoError('A foto de perfil é obrigatória.');
       showToast('Escolha uma foto de perfil obrigatória para salvar.', 'error');
       return;
     }
     setSavingStaffPhoto(true);
     try {
-      await updateUserPhoto(userProfile.uid, photoUrl.trim());
+      if (isBase64ImageUrl(resolvedPhotoToSave)) {
+        try {
+          resolvedPhotoToSave = await uploadAvatarDataUrl(
+            userProfile.uid,
+            resolvedPhotoToSave,
+          );
+          setPhotoUrl(resolvedPhotoToSave);
+        } catch {
+          // Mantém Data URL caso o upload falhe de forma transitória
+        }
+      }
+      await updateUserPhoto(userProfile.uid, resolvedPhotoToSave);
       setStaffPhotoError(null);
       showToast('Foto de perfil atualizada com sucesso!', 'success');
     } catch {

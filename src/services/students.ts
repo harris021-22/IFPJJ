@@ -102,6 +102,28 @@ export async function listStudentsByPolo(poloId: string): Promise<Student[]> {
   return snap.docs.map((d) => mapStudent(d.id, d.data()));
 }
 
+export async function listPendingApprovalStudents(poloId?: string): Promise<Student[]> {
+  const firestore = getDb();
+  if (poloId) {
+    const q = query(
+      collection(firestore, 'students'),
+      where('poloId', '==', poloId),
+      where('status', '==', 'pendente_aprovacao'),
+      orderBy('fullName', 'asc'),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapStudent(d.id, d.data()));
+  }
+  const q = query(
+    collection(firestore, 'students'),
+    where('status', '==', 'pendente_aprovacao'),
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((d) => mapStudent(d.id, d.data()))
+    .sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-BR'));
+}
+
 export async function listStudentsWithoutPolo(): Promise<Student[]> {
   const firestore = getDb();
   const q = query(collection(firestore, 'students'), where('poloId', '==', ''));

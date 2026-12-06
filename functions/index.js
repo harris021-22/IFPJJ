@@ -26,6 +26,8 @@ admin.initializeApp();
 
 const DEVELOPER_EMAIL = 'andrew.g.h.agh@gmail.com';
 const REGION = 'southamerica-east1';
+const STORAGE_BUCKET_NAME =
+  process.env.STORAGE_BUCKET || 'ifpjj-jiujitsu-rede.firebasestorage.app';
 const MURAL_NOTICE_TTL_HOURS = 72;
 const MURAL_NOTICE_TTL_MS = MURAL_NOTICE_TTL_HOURS * 60 * 60 * 1000;
 
@@ -559,6 +561,15 @@ exports.deleteUserPermanently = onCall(
 
     for (const authUid of authUidsToDelete) {
       try {
+        await admin
+          .storage()
+          .bucket(STORAGE_BUCKET_NAME)
+          .file(`avatars/${authUid}/profile.jpg`)
+          .delete({ ignoreNotFound: true });
+      } catch {
+        // Ignora caso o arquivo ou bucket ainda não exista
+      }
+      try {
         await admin.auth().revokeRefreshTokens(authUid).catch(() => {});
         await admin.auth().deleteUser(authUid);
       } catch (err) {
@@ -969,7 +980,7 @@ exports.dailyClassDayNotificationsCron = onSchedule(
  */
 exports.classScheduleNotificationsCron = onSchedule(
   {
-    schedule: '*/5 * * * *',
+    schedule: '*/10 6-22 * * *',
     timeZone: 'America/Sao_Paulo',
     region: REGION,
     maxInstances: 1,
@@ -992,7 +1003,7 @@ exports.classScheduleNotificationsCron = onSchedule(
       schedules,
       now,
       leadMinutes: 30,
-      windowMinutes: 10,
+      windowMinutes: 15,
     });
 
     if (reminders.length === 0) return;

@@ -22,7 +22,7 @@ import {
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
 import { getPolosByIds } from '../../services/polos';
-import { subscribeClassSchedulesByPolo } from '../../services/schedules';
+import { listClassSchedulesByPolo } from '../../services/schedules';
 import type { CheckInRequest, ClassSchedule, Polo } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { BeltBadge, BeltVisualBar } from '../../components/ui/BeltBadge';
@@ -43,6 +43,8 @@ export function StudentHomePage() {
   const studentId = studentProfile?.id ?? '';
   const studentPoloId = studentProfile?.poloId ?? '';
   const studentLastCheckInDate = studentProfile?.lastCheckInDate ?? null;
+  const lastCheckInDateRef = useRef<string | null>(studentLastCheckInDate);
+  lastCheckInDateRef.current = studentLastCheckInDate;
 
   useEffect(() => {
     if (!studentId) {
@@ -55,10 +57,12 @@ export function StudentHomePage() {
     Promise.all([
       studentPoloId ? getPolosByIds([studentPoloId]).catch(() => []) : Promise.resolve([]),
       checkStudentCheckedInToday(studentId, today).catch(() => false),
-    ]).then(([polosList, checked]) => {
+      studentPoloId ? listClassSchedulesByPolo(studentPoloId).catch(() => []) : Promise.resolve([]),
+    ]).then(([polosList, checked, schedulesList]) => {
       if (!active) return;
       setPolo(polosList[0] ?? null);
-      setCheckedInToday(checked || studentLastCheckInDate === today);
+      setCheckedInToday(checked || lastCheckInDateRef.current === today);
+      setSchedules(schedulesList.filter((s) => s.active));
       setLoading(false);
     });
 
@@ -70,7 +74,7 @@ export function StudentHomePage() {
         setTodayRequest(req);
         if (req?.status === 'aprovado') {
           setCheckedInToday(true);
-          if (studentLastCheckInDate !== today && refreshedDateRef.current !== today) {
+          if (lastCheckInDateRef.current !== today && refreshedDateRef.current !== today) {
             refreshedDateRef.current = today;
             void refreshStudentProfile();
           }
@@ -81,24 +85,11 @@ export function StudentHomePage() {
       },
     );
 
-    const unsubSchedules = studentPoloId
-      ? subscribeClassSchedulesByPolo(
-          studentPoloId,
-          (list) => {
-            if (active) setSchedules(list.filter((s) => s.active));
-          },
-          () => {
-            // Silencia erro transitório
-          },
-        )
-      : () => undefined;
-
     return () => {
       active = false;
       unsubReq();
-      unsubSchedules();
     };
-  }, [studentId, studentPoloId, studentLastCheckInDate, today, refreshStudentProfile]);
+  }, [studentId, studentPoloId, today, refreshStudentProfile]);
 
   const cancelledTodaySchedules = schedules.filter((sch) => Boolean(sch.cancelledDates?.[today]));
 

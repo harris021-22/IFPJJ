@@ -26,8 +26,8 @@ import {
   subscribeStudentTodayAttendance,
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
-import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
-import { subscribeClassSchedulesByPolo } from '../../services/schedules';
+import { DEFAULT_BILLING_SETTINGS, getBillingSettings } from '../../services/billing';
+import { listClassSchedulesByPolo } from '../../services/schedules';
 import type { Attendance, BillingSettings, CheckInRequest, ClassSchedule } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { QrScanner } from '../../components/qr/QrScanner';
@@ -58,6 +58,8 @@ export function StudentCheckInPage() {
   const [submittingScheduleId, setSubmittingScheduleId] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const refreshedDateRef = useRef<string | null>(null);
+  const lastCheckInDateRef = useRef<string | null>(studentProfile?.lastCheckInDate ?? null);
+  lastCheckInDateRef.current = studentProfile?.lastCheckInDate ?? null;
 
   const today = getTodayDateString(now);
   const alreadyCheckedIn = attendanceLoaded
@@ -70,33 +72,36 @@ export function StudentCheckInPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Carrega horários do polo e acompanha o pedido de check-in de hoje em tempo real
+  // Carrega horários do polo e configurações de cobrança sob demanda, mantendo escuta só do check-in de hoje
   useEffect(() => {
-    if (!studentProfile?.poloId) {
+    if (!studentProfile?.poloId || !studentProfile?.id) {
       setLoadingSchedules(false);
       return;
     }
 
+    let active = true;
+    const currentStudentId = studentProfile.id;
     setLoadingSchedules(true);
-    const unsubSchedules = subscribeClassSchedulesByPolo(
-      studentProfile.poloId,
-      (list) => {
-        setSchedules(list.filter((s) => s.active));
-        setLoadingSchedules(false);
-      },
-      () => {
-        setLoadingSchedules(false);
-      },
-    );
+
+    Promise.all([
+      listClassSchedulesByPolo(studentProfile.poloId).catch(() => []),
+      getBillingSettings().catch(() => DEFAULT_BILLING_SETTINGS),
+    ]).then(([list, settings]) => {
+      if (!active) return;
+      setSchedules(list.filter((s) => s.active));
+      setBillingSettings(settings);
+      setLoadingSchedules(false);
+    });
 
     const unsubRequest = subscribeStudentTodayCheckInRequest(
-      studentProfile.id,
+      currentStudentId,
       today,
       (req) => {
+        if (!active) return;
         setTodayRequest(req);
         if (
           req?.status === 'aprovado' &&
-          studentProfile.lastCheckInDate !== today &&
+          lastCheckInDateRef.current !== today &&
           refreshedDateRef.current !== today
         ) {
           refreshedDateRef.current = today;
@@ -109,32 +114,30 @@ export function StudentCheckInPage() {
     );
 
     const unsubAttendance = subscribeStudentTodayAttendance(
-      studentProfile.id,
+      currentStudentId,
       today,
       (att) => {
+        if (!active) return;
         setTodayAttendance(att);
         setAttendanceLoaded(true);
-        const shouldRefreshAdded = Boolean(att) && studentProfile.lastCheckInDate !== today;
-        const shouldRefreshRemoved = !att && studentProfile.lastCheckInDate === today;
+        const shouldRefreshAdded = Boolean(att) && lastCheckInDateRef.current !== today;
+        const shouldRefreshRemoved = !att && lastCheckInDateRef.current === today;
         if ((shouldRefreshAdded || shouldRefreshRemoved) && refreshedDateRef.current !== `${today}_${Boolean(att)}`) {
           refreshedDateRef.current = `${today}_${Boolean(att)}`;
           void refreshStudentProfile();
         }
       },
       () => {
-        setAttendanceLoaded(true);
+        if (active) setAttendanceLoaded(true);
       },
     );
 
-    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
-
     return () => {
-      unsubSchedules();
+      active = false;
       unsubRequest();
       unsubAttendance();
-      unsubBilling();
     };
-  }, [studentProfile?.id, studentProfile?.poloId, studentProfile?.lastCheckInDate, today, refreshStudentProfile]);
+  }, [studentProfile?.id, studentProfile?.poloId, today, refreshStudentProfile]);
 
   const todaySchedules = useMemo(() => getTodaySchedules(schedules, now), [schedules, now]);
   const todayWeekdayName = WEEKDAYS.find((w) => w.value === now.getDay())?.full ?? '';

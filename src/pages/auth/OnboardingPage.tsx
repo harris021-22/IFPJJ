@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Camera, LogOut, Send } from 'lucide-react';
 import { BELT_OPTIONS, BRAND } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
-import { compressAvatarImage } from '../../lib/avatar';
+import { compressAvatarImage, uploadUserAvatar } from '../../lib/avatar';
 import {
   getTodayDateString,
   isAdultFromBirthDate,
@@ -121,8 +121,10 @@ export function OnboardingPage() {
 
     setProcessingPhoto(true);
     try {
-      const compressed = await compressAvatarImage(file);
-      setValue('photoUrl', compressed, { shouldValidate: true });
+      const uploadedUrl = user?.uid
+        ? await uploadUserAvatar(user.uid, file)
+        : await compressAvatarImage(file);
+      setValue('photoUrl', uploadedUrl, { shouldValidate: true });
       showToast('Foto carregada com sucesso!', 'success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao processar a imagem.';

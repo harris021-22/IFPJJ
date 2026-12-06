@@ -1,0 +1,23 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Bloqueio padrão
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Fotos de perfil: cada usuário autenticado grava/atualiza apenas a sua própria foto
+    // (arquivo fixo profile.jpg para evitar acúmulo de imagens antigas órfãs)
+    match /avatars/{uid}/{fileName} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+        && request.auth.uid == uid
+        && fileName == 'profile.jpg'
+        && request.resource != null
+        && request.resource.size <= 512 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}

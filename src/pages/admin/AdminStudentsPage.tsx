@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Plus, Search, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import { BELT_OPTIONS } from '../../config/brand';
@@ -66,6 +66,8 @@ export function AdminStudentsPage() {
   const [beltFilter, setBeltFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [paymentFilter, setPaymentFilter] = useState('all');
+  const [visibleLimit, setVisibleLimit] = useState(60);
+  const needsStudentsReloadRef = useRef(false);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
@@ -201,6 +203,15 @@ export function AdminStudentsPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [students, searchTerm, poloFilter, professorFilter, beltFilter, statusFilter, paymentFilter, poloMap]);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [searchTerm, poloFilter, professorFilter, beltFilter, statusFilter, paymentFilter]);
+
+  const visibleStudents = useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit],
+  );
 
   const showPaymentColumns =
     !selectedFilterPoloExempt && filtered.some((s) => !isStudentPoloExempt(s));
@@ -343,7 +354,8 @@ export function AdminStudentsPage() {
   );
 
   const handleTabChange = (nextTab: StudentsHubTab) => {
-    if (nextTab === 'alunos' && activeTab !== 'alunos') {
+    if (nextTab === 'alunos' && activeTab !== 'alunos' && needsStudentsReloadRef.current) {
+      needsStudentsReloadRef.current = false;
       void loadData();
     }
     setSearchParams(nextTab === 'alunos' ? {} : { tab: nextTab }, { replace: true });
@@ -391,7 +403,13 @@ export function AdminStudentsPage() {
       />
 
       {activeTab === 'aprovacoes' ? (
-        <ProfessorApprovalsPage embedded onChanged={() => void loadData()} />
+        <ProfessorApprovalsPage
+          embedded
+          onChanged={() => {
+            needsStudentsReloadRef.current = true;
+            void loadData();
+          }}
+        />
       ) : activeTab === 'equipe' ? (
         <AdminProfessorsPage embedded />
       ) : (
@@ -512,7 +530,7 @@ export function AdminStudentsPage() {
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
           {showPaymentColumns ? <CompactStudentDotLegend /> : null}
           <ul className="divide-y divide-slate-100 md:hidden">
-            {filtered.map((s) => {
+            {visibleStudents.map((s) => {
               const missingPolo = !hasValidPolo(s);
               const isPresentToday = s.lastCheckInDate === today;
               const canLaunchAttendance = hasValidPolo(s) && s.status === 'ativo';
@@ -561,7 +579,7 @@ export function AdminStudentsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((s) => {
+                {visibleStudents.map((s) => {
                   const missingPolo = !hasValidPolo(s);
                   return (
                     <tr
@@ -667,6 +685,21 @@ export function AdminStudentsPage() {
               </tbody>
             </table>
           </div>
+          {filtered.length > visibleLimit ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3 text-xs text-slate-600">
+              <span>
+                Mostrando <strong className="tabular-nums">{visibleStudents.length}</strong> de{' '}
+                <strong className="tabular-nums">{filtered.length}</strong> alunos
+              </span>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + 60)}
+                className="min-h-9 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
+              >
+                Mostrar mais alunos ({filtered.length - visibleLimit} restantes)
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
 

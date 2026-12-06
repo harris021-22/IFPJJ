@@ -33,8 +33,8 @@ import {
   performStaffSelfCheckIn,
   undoAttendance,
 } from '../../services/attendance';
-import { DEFAULT_BILLING_SETTINGS, subscribeBillingSettings } from '../../services/billing';
-import { subscribeClassSchedulesByPolo } from '../../services/schedules';
+import { DEFAULT_BILLING_SETTINGS, getBillingSettings } from '../../services/billing';
+import { listClassSchedulesByPolo } from '../../services/schedules';
 import { getStudentByUidOrEmail } from '../../services/students';
 import type { Attendance, BillingSettings, ClassSchedule, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
@@ -77,11 +77,18 @@ export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = 
   const poloNameMap = useMemo(() => new Map(polos.map((p) => [p.id, p.name])), [polos]);
 
   useEffect(() => {
+    let active = true;
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    const unsubBilling = subscribeBillingSettings((s) => setBillingSettings(s));
+    getBillingSettings()
+      .then((s) => {
+        if (active) setBillingSettings(s);
+      })
+      .catch(() => {
+        // Mantém fallback padrão
+      });
     return () => {
+      active = false;
       window.clearInterval(timer);
-      unsubBilling();
     };
   }, []);
 
@@ -120,19 +127,23 @@ export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = 
       return;
     }
 
+    let active = true;
     setLoadingSchedules(true);
-    const unsub = subscribeClassSchedulesByPolo(
-      selectedPoloId,
-      (list) => {
+    listClassSchedulesByPolo(selectedPoloId)
+      .then((list) => {
+        if (!active) return;
         setSchedules(list.filter((s) => s.active));
-        setLoadingSchedules(false);
-      },
-      () => {
-        setLoadingSchedules(false);
-      },
-    );
+      })
+      .catch(() => {
+        // Silencia falha transitória
+      })
+      .finally(() => {
+        if (active) setLoadingSchedules(false);
+      });
 
-    return () => unsub();
+    return () => {
+      active = false;
+    };
   }, [selectedPoloId]);
 
   const todaySchedules = useMemo(() => getTodaySchedules(schedules, now), [schedules, now]);
