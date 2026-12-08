@@ -15,10 +15,12 @@ interface PushPayload {
     title?: string;
     body?: string;
     icon?: string;
+    image?: string;
   };
   data?: {
     title?: string;
     body?: string;
+    imageUrl?: string;
     url?: string;
     tag?: string;
     category?: string;
@@ -75,10 +77,12 @@ self.addEventListener('push', (event: PushEvent) => {
   const category = payload.data?.category ?? 'general';
   const tag = payload.data?.tag ?? `ifpjj-${category}`;
   const icon = payload.notification?.icon ?? '/icons/icon-192x192.png';
+  const image = payload.notification?.image ?? payload.data?.imageUrl;
 
-  const options: NotificationOptions = {
+  const options: NotificationOptions & { image?: string } = {
     body,
     icon,
+    ...(image ? { image } : {}),
     badge: '/icons/icon-192x192.png',
     tag,
     requireInteraction: category === 'payment',
@@ -86,6 +90,7 @@ self.addEventListener('push', (event: PushEvent) => {
       url,
       category,
       tag,
+      ...(image ? { imageUrl: image } : {}),
     },
   };
 
@@ -99,7 +104,7 @@ self.addEventListener('push', (event: PushEvent) => {
       for (const client of windowClients) {
         client.postMessage({
           type: 'IFPJJ_PUSH_RECEIVED',
-          payload: { title, body, url, category, tag },
+          payload: { title, body, imageUrl: image ?? null, url, category, tag },
         });
       }
     })(),

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Plus, Search, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import { BELT_OPTIONS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
+import { calculateBjjCategory } from '../../lib/bjjCategory';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
 import type { SinglePaymentValues } from '../../schemas/payment';
@@ -88,54 +89,39 @@ export function AdminStudentsPage() {
       const profs = usersList.filter((u) => u.role === 'professor');
       const admins = usersList.filter((u) => u.role === 'admin');
       const devs = usersList.filter((u) => u.role === 'developer');
-      const alunoUsers = usersList.filter((u) => u.role === 'aluno');
+
+      const userByUid = new Map(usersList.map((u) => [u.uid, u]));
+      const userByEmail = new Map(
+        usersList
+          .filter((u) => Boolean(u.email))
+          .map((u) => [u.email.toLowerCase(), u]),
+      );
 
       const teachableUsers = [...profs, ...admins].sort((a, b) =>
         a.name.localeCompare(b.name, 'pt-BR'),
       );
       const staffOnlyUidSet = new Set([...profs, ...admins, ...devs].map((u) => u.uid));
-      const nonStaffStudentDocs = studentDocs.filter(
-        (s) =>
-          !isStaffOnlyRole(s.memberRole) &&
-          !staffOnlyUidSet.has(s.id) &&
-          !(s.uid && staffOnlyUidSet.has(s.uid)),
-      );
+      const nonStaffStudentDocs = studentDocs
+        .filter(
+          (s) =>
+            !isStaffOnlyRole(s.memberRole) &&
+            !staffOnlyUidSet.has(s.id) &&
+            !(s.uid && staffOnlyUidSet.has(s.uid)),
+        )
+        .map((s) => {
+          const matchedUser =
+            (s.uid ? userByUid.get(s.uid) : undefined) ??
+            userByUid.get(s.id) ??
+            (s.email ? userByEmail.get(s.email.toLowerCase()) : undefined);
+          return {
+            ...s,
+            photoUrl: s.photoUrl || matchedUser?.photoUrl || null,
+          };
+        });
 
-      // Inclui contas com role 'aluno' que ainda não possuem ficha em students (ex.: sem polo)
-      const linkedUids = new Set<string>();
-      for (const s of nonStaffStudentDocs) {
-        if (s.uid) linkedUids.add(s.uid);
-        linkedUids.add(s.id);
-      }
-      const today = getTodayDateString();
-      const orphanAlunoStudents: Student[] = alunoUsers
-        .filter((u) => !linkedUids.has(u.uid))
-        .map((u) => ({
-          id: u.uid,
-          uid: u.uid,
-          memberRole: 'aluno',
-          fullName: u.name,
-          email: u.email,
-          phone: '',
-          birthDate: '',
-          emergencyContact: '',
-          poloId: '',
-          professorId: '',
-          status: 'ativo',
-          approvalStatus: 'aprovado',
-          currentBelt: 'branca',
-          stripes: 0,
-          currentBeltDate: today,
-          classesSinceLastBelt: 0,
-          totalClasses: 0,
-          lastCheckInDate: null,
-          paymentStatus: 'pendente',
-          dueDay: 5,
-          enrolledAt: today,
-          deactivatedAt: null,
-        }));
-
-      const merged = [...nonStaffStudentDocs, ...orphanAlunoStudents].sort((a, b) =>
+      // Contas com pré-cadastro incompleto (que saíram antes de concluir o /onboarding)
+      // não possuem ficha em `students` e não devem poluir a lista de alunos.
+      const merged = [...nonStaffStudentDocs].sort((a, b) =>
         a.fullName.localeCompare(b.fullName, 'pt-BR'),
       );
 
@@ -623,6 +609,19 @@ export function AdminStudentsPage() {
                         <p className="tabular-nums mt-1 text-[11px] text-slate-500">
                           Desde {formatDateBR(s.currentBeltDate)} • {s.totalClasses} aulas
                         </p>
+                        {(() => {
+                          const cat = calculateBjjCategory({
+                            birthDate: s.birthDate,
+                            weightKg: s.weightKg,
+                            belt: s.currentBelt,
+                            gender: s.gender,
+                          });
+                          return cat.status === 'complete' && cat.compactLabel ? (
+                            <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
+                              {cat.compactLabel}
+                            </p>
+                          ) : null;
+                        })()}
                       </td>
                       <td className="px-4 py-3.5">
                         <StudentStatusBadge status={s.status} />

@@ -10,7 +10,7 @@ import { formatBRL } from '../../lib/currency';
 import { formatDateBR, formatMonthBR } from '../../lib/dates';
 import { listStudentAttendances } from '../../services/attendance';
 import { listStudentPayments } from '../../services/payments';
-import { getPolosByIds } from '../../services/polos';
+import { getPolosByIds, listActivePolos } from '../../services/polos';
 import { listBeltHistory } from '../../services/students';
 import type { Attendance, BeltHistoryEntry, Payment, Polo } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
@@ -24,6 +24,7 @@ export function StudentHistoryPage() {
   const [attendances, setAttendances] = useState<Attendance[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [polo, setPolo] = useState<Polo | null>(null);
+  const [activePolos, setActivePolos] = useState<Polo[]>([]);
   const [loading, setLoading] = useState(true);
 
   const studentId = studentProfile?.id ?? '';
@@ -44,12 +45,14 @@ export function StudentHistoryPage() {
         ? listStudentPayments(studentId, { studentUid }).catch(() => [])
         : Promise.resolve([]),
       studentPoloId ? getPolosByIds([studentPoloId]).catch(() => []) : Promise.resolve([]),
-    ]).then(([b, a, p, polosList]) => {
+      listActivePolos().catch(() => []),
+    ]).then(([b, a, p, polosList, allActivePolos]) => {
       if (!active) return;
       setBelts(b);
       setAttendances(a);
       setPayments(p);
       setPolo(polosList[0] ?? null);
+      setActivePolos(allActivePolos);
       setLoading(false);
     });
 
@@ -61,6 +64,10 @@ export function StudentHistoryPage() {
   if (!studentProfile) return null;
 
   const hideBilling = isPoloBillingExempt || Boolean(polo?.isBillingExempt);
+  const poloNameMap = new Map(activePolos.map((p) => [p.id, p.name]));
+  if (polo) {
+    poloNameMap.set(polo.id, polo.name);
+  }
 
   return (
     <AppShell
@@ -132,6 +139,11 @@ export function StudentHistoryPage() {
                 {attendances.map((att) => {
                   const badge = getAttendanceMethodBadge(att);
                   const provenance = formatAttendanceProvenance(att);
+                  const isVisitor = Boolean(
+                    att.isVisitor ||
+                      (studentProfile.poloId && att.poloId && att.poloId !== studentProfile.poloId),
+                  );
+                  const visitedPoloName = att.poloName || poloNameMap.get(att.poloId) || 'Outro polo';
                   return (
                     <li
                       key={att.id}
@@ -150,6 +162,11 @@ export function StudentHistoryPage() {
                           {badge.isRetroactive ? (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
                               Retroativa
+                            </span>
+                          ) : null}
+                          {isVisitor ? (
+                            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                              Visitante · {visitedPoloName}
                             </span>
                           ) : null}
                         </div>

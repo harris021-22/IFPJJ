@@ -41,6 +41,8 @@ function mapMuralNotice(id: string, data: Record<string, unknown>): MuralNotice 
     poloId: (data.poloId as string | null) ?? null,
     poloName: (data.poloName as string | null) ?? null,
     targetUid: (data.targetUid as string | null) ?? null,
+    imageUrl: (data.imageUrl as string | null) ?? null,
+    imagePath: (data.imagePath as string | null) ?? null,
     url: String(data.url ?? '/mural'),
     authorName: String(data.authorName ?? 'IFPJJ'),
     authorUid: (data.authorUid as string | null) ?? null,

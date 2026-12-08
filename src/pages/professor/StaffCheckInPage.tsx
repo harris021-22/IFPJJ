@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   History,
+  MapPin,
   Plus,
   QrCode,
   RotateCcw,
@@ -12,7 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { useScopedPolos } from '../../hooks/useScopedPolos';
+import { copyTextToClipboard, sortPolosWithHomeFirst } from '../../lib/clipboard';
 import {
   canStaffUndoAttendanceRecord,
   formatAttendanceProvenance,
@@ -34,9 +37,10 @@ import {
   undoAttendance,
 } from '../../services/attendance';
 import { DEFAULT_BILLING_SETTINGS, getBillingSettings } from '../../services/billing';
+import { getPolosByIds, listActivePolos } from '../../services/polos';
 import { listClassSchedulesByPolo } from '../../services/schedules';
 import { getStudentByUidOrEmail } from '../../services/students';
-import type { Attendance, BillingSettings, ClassSchedule, Student } from '../../types/models';
+import type { Attendance, BillingSettings, ClassSchedule, Polo, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { QrScanner } from '../../components/qr/QrScanner';
 import { ManualAttendanceModal } from '../../components/students/ManualAttendanceModal';
@@ -56,8 +60,48 @@ export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = 
   const { userProfile } = useAuth();
   const { showToast } = useToast();
 
-  const { polos, selectedPoloId, setSelectedPoloId, selectedPolo, loadingPolos } =
-    useScopedPolos(userProfile);
+  const [polos, setPolos] = useState<Polo[]>([]);
+  const [selectedPoloId, setSelectedPoloId] = useState<string>('');
+  const [loadingPolos, setLoadingPolos] = useState(true);
+  const [copiedAddress, setCopiedAddress] = useState(false);
+
+  const userPoloIdsKey = (userProfile?.poloIds ?? []).join(',');
+  useEffect(() => {
+    if (!userProfile) return;
+    let active = true;
+    setLoadingPolos(true);
+    Promise.all([
+      listActivePolos().catch(() => []),
+      userProfile.poloIds.length > 0 ? getPolosByIds(userProfile.poloIds).catch(() => []) : Promise.resolve([]),
+    ])
+      .then(([activeList, ownPolos]) => {
+        if (!active) return;
+        const map = new Map<string, Polo>();
+        for (const p of activeList) map.set(p.id, p);
+        for (const p of ownPolos) {
+          if (!map.has(p.id)) map.set(p.id, p);
+        }
+        const merged = sortPolosWithHomeFirst(
+          Array.from(map.values()),
+          userProfile.poloIds[0] ?? null,
+        );
+        setPolos(merged);
+        if (merged.length > 0) {
+          setSelectedPoloId((prev) =>
+            prev && merged.some((p) => p.id === prev) ? prev : merged[0].id,
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingPolos(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userProfile?.uid, userPoloIdsKey]);
+
+  const selectedPolo = polos.find((p) => p.id === selectedPoloId) ?? null;
 
   const [activeTab, setActiveTab] = useState<CheckInTab>('aula');
   const [scanState, setScanState] = useState<ScanState>({ status: 'scanning' });
@@ -157,6 +201,7 @@ export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = 
       await performStaffSelfCheckIn({
         user: userProfile,
         poloId: selectedPoloId,
+        poloName: selectedPolo?.name ?? null,
         schedule,
         linkedStudent,
         billingSettings,
@@ -270,8 +315,54 @@ export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = 
     }
   };
 
+  const handleCopyPoloAddress = async () => {
+    const address = selectedPolo?.address?.trim();
+    if (!address) return;
+    const ok = await copyTextToClipboard(address);
+    if (ok) {
+      setCopiedAddress(true);
+      showToast('Endereço copiado! Cole no Maps ou na Uber.', 'success');
+      window.setTimeout(() => setCopiedAddress(false), 2000);
+    } else {
+      showToast('Não foi possível copiar o endereço.', 'error');
+    }
+  };
+
   const content = (
     <div className="mx-auto max-w-2xl space-y-5">
+        {selectedPolo?.address?.trim() ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+            <p className="flex min-w-0 flex-1 items-start gap-2 text-xs text-slate-700">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#C81E1E]" />
+              <span>
+                <strong className="text-slate-900">{selectedPolo.name}:</strong>{' '}
+                {selectedPolo.address}
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={handleCopyPoloAddress}
+              className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                copiedAddress
+                  ? 'bg-emerald-600 text-white'
+                  : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              {copiedAddress ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  Copiado!
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-[#C81E1E]" />
+                  Copiar endereço
+                </>
+              )}
+            </button>
+          </div>
+        ) : null}
+
         {/* Selo de aprovação automática */}
         <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 sm:text-sm">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
@@ -629,13 +720,18 @@ export function StaffCheckInPage({ embedded = false }: { embedded?: boolean } = 
             {polos.length > 1 ? (
               <select
                 value={selectedPoloId}
-                onChange={(e) => setSelectedPoloId(e.target.value)}
+                onChange={(e) => {
+                  setCopiedAddress(false);
+                  setSelectedPoloId(e.target.value);
+                }}
                 className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
                 aria-label="Selecionar polo"
               >
                 {polos.map((polo) => (
                   <option key={polo.id} value={polo.id}>
-                    {polo.name}
+                    {userProfile.poloIds.includes(polo.id)
+                      ? `${polo.name} (Meu polo)`
+                      : polo.name}
                   </option>
                 ))}
               </select>

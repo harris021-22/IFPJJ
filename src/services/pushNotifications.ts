@@ -350,6 +350,7 @@ function mapPushBroadcast(id: string, data: Record<string, unknown>): PushBroadc
     audienceLabel: String(data.audienceLabel ?? 'Todos os membros ativos'),
     poloId: (data.poloId as string | null) ?? null,
     poloName: (data.poloName as string | null) ?? null,
+    imageUrl: (data.imageUrl as string | null) ?? null,
     url: String(data.url ?? '/mural'),
     sentByUid: String(data.sentByUid ?? ''),
     sentByName: String(data.sentByName ?? 'Administrador'),

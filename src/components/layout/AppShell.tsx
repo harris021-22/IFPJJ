@@ -5,8 +5,10 @@ import {
   Bell,
   Building2,
   CalendarClock,
+  CalendarDays,
   CreditCard,
   History,
+  Home,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -39,6 +41,75 @@ interface NavItem {
   label: string;
   shortLabel?: string;
   icon: typeof LayoutDashboard;
+  featured?: boolean;
+}
+
+function getMobileBottomTabs(role: UserRole, isPoloBillingExempt = false): NavItem[] {
+  if (role === 'developer' || role === 'admin') {
+    return [
+      { to: '/admin', label: 'Painel Central', shortLabel: 'Painel', icon: LayoutDashboard },
+      { to: '/admin/alunos', label: 'Alunos & Equipe', shortLabel: 'Pessoas', icon: Users },
+      {
+        to: '/professor/qrcode',
+        label: 'Presença & Check-in',
+        shortLabel: 'Check-in',
+        icon: QrCode,
+        featured: true,
+      },
+      { to: '/admin/financeiro', label: 'Financeiro', shortLabel: 'Financeiro', icon: CreditCard },
+      { to: '/mural', label: 'Mural & Avisos', shortLabel: 'Mural', icon: Bell },
+    ];
+  }
+
+  if (role === 'professor') {
+    return [
+      { to: '/professor', label: 'Alunos do Polo', shortLabel: 'Alunos', icon: Users },
+      { to: '/professor/horarios', label: 'Horários', shortLabel: 'Horários', icon: CalendarClock },
+      {
+        to: '/professor/qrcode',
+        label: 'Presença & Check-in',
+        shortLabel: 'Check-in',
+        icon: QrCode,
+        featured: true,
+      },
+      { to: '/mural', label: 'Mural & Avisos', shortLabel: 'Mural', icon: Bell },
+      { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
+    ];
+  }
+
+  if (role === 'monitor') {
+    return [
+      { to: '/professor', label: 'Alunos do Polo', shortLabel: 'Alunos', icon: Users },
+      { to: '/mural', label: 'Mural & Avisos', shortLabel: 'Mural', icon: Bell },
+      {
+        to: '/professor/qrcode',
+        label: 'Presença & Check-in',
+        shortLabel: 'Check-in',
+        icon: QrCode,
+        featured: true,
+      },
+      !isPoloBillingExempt
+        ? { to: '/minha-mensalidade', label: 'Minha Mensalidade', shortLabel: 'Mensalidade', icon: Wallet }
+        : { to: '/mural?tab=calendario', label: 'Calendário', shortLabel: 'Eventos', icon: CalendarDays },
+      { to: '/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
+    ];
+  }
+
+  return [
+    { to: '/aluno', label: 'Início', shortLabel: 'Início', icon: Home },
+    !isPoloBillingExempt
+      ? { to: '/minha-mensalidade', label: 'Mensalidade', shortLabel: 'Mensalidade', icon: Wallet }
+      : { to: '/mural', label: 'Mural de Avisos', shortLabel: 'Mural', icon: Bell },
+    {
+      to: '/aluno/checkin',
+      label: 'Check-in',
+      shortLabel: 'Check-in',
+      icon: QrCode,
+      featured: true,
+    },
+    { to: '/aluno/historico', label: 'Histórico', shortLabel: 'Histórico', icon: History },
+    { to: '/aluno/perfil', label: 'Meu Perfil', shortLabel: 'Perfil', icon: UserCircle },
+  ];
 }
 
 function getNavItems(role: UserRole, isPoloBillingExempt = false): NavItem[] {
@@ -167,12 +238,46 @@ export function AppShell({
     [userProfile, isPoloBillingExempt],
   );
 
-  const mobileTabs = useMemo(() => navItems.slice(0, 5), [navItems]);
-  const mobileTabPaths = useMemo(() => mobileTabs.map((item) => item.to), [mobileTabs]);
+  const mobileTabs = useMemo(
+    () => (userProfile ? getMobileBottomTabs(userProfile.role, isPoloBillingExempt) : []),
+    [userProfile, isPoloBillingExempt],
+  );
+  const mobileTabPaths = useMemo(
+    () => mobileTabs.map((item) => item.to.split('?')[0]),
+    [mobileTabs],
+  );
   const activeMobileTabIndex = useMemo(
     () => resolveActiveMobileTabIndex(location.pathname, mobileTabPaths),
     [location.pathname, mobileTabPaths],
   );
+  const hasCalendarSiblingTab = useMemo(
+    () => mobileTabs.some((item) => item.to === '/mural?tab=calendario'),
+    [mobileTabs],
+  );
+
+  const isMobileTabActive = (item: NavItem): boolean => {
+    const [targetPath, targetQuery] = item.to.split('?');
+    if (targetQuery) {
+      return (
+        location.pathname === targetPath &&
+        new URLSearchParams(location.search).get('tab') ===
+          new URLSearchParams(targetQuery).get('tab')
+      );
+    }
+    if (targetPath === '/mural' && hasCalendarSiblingTab) {
+      return (
+        location.pathname === '/mural' &&
+        new URLSearchParams(location.search).get('tab') !== 'calendario'
+      );
+    }
+    if (
+      (targetPath === '/aluno/perfil' && location.pathname === '/perfil') ||
+      (targetPath === '/perfil' && location.pathname === '/aluno/perfil')
+    ) {
+      return true;
+    }
+    return location.pathname === targetPath;
+  };
 
   useEffect(() => {
     swipeRef.current = null;
@@ -469,7 +574,7 @@ export function AppShell({
 
       {/* Main Content */}
       <div
-        className="pb-24 lg:pl-64 lg:pb-10"
+        className="pb-28 lg:pl-64 lg:pb-10"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -522,29 +627,73 @@ export function AppShell({
 
       {/* Bottom Tab Bar on Mobile */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-around border-t border-slate-200 bg-white px-1 py-1.5 lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 rounded-t-2xl border-t border-slate-200/80 bg-white shadow-[0_-8px_28px_rgba(15,23,42,0.08)] pb-[env(safe-area-inset-bottom)] lg:hidden"
         aria-label="Navegação rápida"
       >
-        {navItems.slice(0, 5).map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/admin' || item.to === '/professor' || item.to === '/aluno'}
-              className={({ isActive }) =>
-                `flex min-h-11 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-semibold transition-colors ${
-                  isActive ? 'text-[#C81E1E]' : 'text-slate-500 hover:text-slate-900'
-                }`
-              }
-            >
-              <Icon className="h-5 w-5" />
-              <span className="max-w-[74px] truncate">
-                {item.shortLabel ?? item.label.split(' ')[0]}
-              </span>
-            </NavLink>
-          );
-        })}
+        <div className="mx-auto grid max-w-lg grid-cols-5 items-end px-1.5 pt-1.5 pb-1.5">
+          {mobileTabs.map((item) => {
+            const Icon = item.icon;
+            const active = isMobileTabActive(item);
+            const shortText = item.shortLabel ?? item.label.split(' ')[0];
+
+            if (item.featured) {
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className="group flex flex-col items-center justify-end pb-0.5 focus-visible:outline-none"
+                >
+                  <span
+                    className={`-mt-6 mb-1 flex h-14 w-14 items-center justify-center rounded-full border-4 border-white text-white transition-transform duration-150 ease-out group-active:scale-95 ${
+                      active
+                        ? 'scale-[1.03] bg-[#9B1C1C] ring-2 ring-[#C81E1E]/30 shadow-[0_8px_20px_-4px_rgba(200,30,30,0.48)]'
+                        : 'bg-[#C81E1E] shadow-[0_8px_20px_-4px_rgba(200,30,30,0.48)]'
+                    }`}
+                  >
+                    <Icon className="h-6 w-6 stroke-[2.2]" />
+                  </span>
+                  <span
+                    className={`max-w-[74px] truncate text-[11px] leading-none transition-colors duration-150 ease-out ${
+                      active ? 'font-bold text-[#C81E1E]' : 'font-semibold text-slate-700'
+                    }`}
+                  >
+                    {shortText}
+                  </span>
+                </NavLink>
+              );
+            }
+
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className="flex min-h-[52px] flex-col items-center justify-end gap-1 rounded-xl px-1 pb-0.5 transition-colors duration-150 ease-out"
+              >
+                <span
+                  className={`relative flex h-8 w-11 items-center justify-center rounded-xl transition-colors duration-150 ease-out ${
+                    active
+                      ? 'bg-slate-900/[0.08] text-[#0F172A]'
+                      : 'text-slate-400 hover:text-slate-700'
+                  }`}
+                >
+                  <Icon className="h-[21px] w-[21px]" strokeWidth={active ? 2.3 : 1.9} />
+                  {item.to === '/mural' && unreadCount > 0 ? (
+                    <span className="tabular-nums absolute -top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#C81E1E] px-1 text-[9px] font-extrabold text-white">
+                      {unreadCount}
+                    </span>
+                  ) : null}
+                </span>
+                <span
+                  className={`max-w-[72px] truncate text-[11px] leading-none ${
+                    active ? 'font-bold text-[#0F172A]' : 'font-medium text-slate-500'
+                  }`}
+                >
+                  {shortText}
+                </span>
+              </NavLink>
+            );
+          })}
+        </div>
       </nav>
     </div>
   );

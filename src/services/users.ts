@@ -413,6 +413,7 @@ export async function updateStaffAccount(
     previousRole: targetUser.role,
     poloId: targetPoloId,
     professorId: options?.demoteStudentProfessorId ?? '',
+    photoUrl: targetUser.photoUrl ?? null,
   });
 }
 
@@ -427,6 +428,7 @@ async function ensureMemberRecord(params: {
   defaultBelt?: BeltColor;
   defaultStripes?: number;
   phone?: string;
+  photoUrl?: string | null;
 }): Promise<void> {
   const firestore = getDb();
   const targetPoloId = params.poloId ?? '';
@@ -459,6 +461,9 @@ async function ensureMemberRecord(params: {
       memberRole: params.role,
       updatedAt: serverTimestamp(),
     };
+    if (!existingData.photoUrl && params.photoUrl) {
+      updates.photoUrl = params.photoUrl;
+    }
     if (nextPoloId !== prevPoloId) {
       updates.poloId = nextPoloId;
     }
@@ -541,6 +546,7 @@ async function ensureMemberRecord(params: {
     dueDay: BILLING_DUE_DAY,
     enrolledAt: today,
     deactivatedAt: null,
+    photoUrl: params.photoUrl ?? null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -674,6 +680,7 @@ export async function demoteMonitorToAluno(
     role: remainingPolos.length === 0 ? 'aluno' : 'monitor',
     previousRole: 'monitor',
     poloId: remainingPolos[0] ?? poloId,
+    photoUrl: monitor.photoUrl ?? null,
   });
 }
 

@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -20,8 +21,12 @@ import {
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from '../lib/firebase';
 import { detachPushTokenOnLogout } from '../services/pushNotifications';
-import { getStudentByUidOrEmail, mapStudent } from '../services/students';
-import { ensureStudentUserProfile, mapUserProfile } from '../services/users';
+import {
+  getStudentByUidOrEmail,
+  mapStudent,
+  updateStudentPhotoOnly,
+} from '../services/students';
+import { ensureStudentUserProfile, mapUserProfile, updateUserPhoto } from '../services/users';
 import type { Student, UserProfile } from '../types/models';
 
 interface AuthContextValue {
@@ -48,6 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [studentProfile, setStudentProfile] = useState<Student | null>(null);
   const [isPoloBillingExempt, setIsPoloBillingExempt] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
+  const photoSyncKeyRef = useRef<string>('');
 
   const loadStudentForUser = useCallback(async (uid: string, email: string | null) => {
     try {
@@ -61,6 +67,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userPoloIdsKey = (userProfile?.poloIds ?? []).filter(Boolean).join('|');
   const studentPoloIdKey = studentProfile?.poloId ?? '';
   const currentRole = userProfile?.role ?? null;
+
+  // Garante que a foto de users/{uid} e students/{id} fiquem sempre sincronizadas automaticamente
+  useEffect(() => {
+    if (!userProfile || !studentProfile) return;
+    const userPhoto = userProfile.photoUrl?.trim() || null;
+    const studentPhoto = studentProfile.photoUrl?.trim() || null;
+    if (Boolean(userPhoto) === Boolean(studentPhoto)) return;
+
+    const syncKey = `${userProfile.uid}|${studentProfile.id}|${userPhoto ?? ''}|${studentPhoto ?? ''}`;
+    if (photoSyncKeyRef.current === syncKey) return;
+    photoSyncKeyRef.current = syncKey;
+
+    if (userPhoto && !studentPhoto) {
+      void updateStudentPhotoOnly(studentProfile.id, userPhoto).catch(() => {});
+    } else if (!userPhoto && studentPhoto) {
+      void updateUserPhoto(userProfile.uid, studentPhoto).catch(() => {});
+    }
+  }, [userProfile, studentProfile]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !db || !userProfile) {

@@ -5,10 +5,12 @@ import {
   ArrowRight,
   Bell,
   CalendarClock,
+  CalendarDays,
   CreditCard,
   Maximize2,
   Megaphone,
   Minimize2,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useMural } from '../../contexts/MuralContext';
@@ -16,13 +18,14 @@ import { formatDateTimeBR } from '../../lib/dates';
 import { resolveNoticeTargetPath } from '../../services/mural';
 import type { MuralNoticeCategory, MuralNoticeScope } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { CalendarEventsSection } from '../../components/events/CalendarEventsSection';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { HubTabs } from '../../components/ui/HubTabs';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import { AdminMessagesPage } from '../admin/AdminMessagesPage';
 
-type FilterTab = 'all' | 'announcement' | 'schedules' | 'payment';
-type MuralHubTab = 'mural' | 'enviar';
+type FilterTab = 'all' | 'announcement' | 'event' | 'schedules' | 'payment';
+type MuralHubTab = 'mural' | 'calendario' | 'enviar';
 
 const CATEGORY_CONFIG: Record<
   MuralNoticeCategory,
@@ -58,6 +61,12 @@ const CATEGORY_CONFIG: Record<
     borderClass: 'border-slate-200 bg-white',
     Icon: CreditCard,
   },
+  event: {
+    label: 'Evento',
+    badgeClass: 'bg-indigo-100 text-indigo-800',
+    borderClass: 'border-indigo-200 bg-white',
+    Icon: CalendarDays,
+  },
 };
 
 function getAudienceTagLabel(scope: MuralNoticeScope, poloName?: string | null): string | null {
@@ -87,6 +96,7 @@ export function MuralPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [filter, setFilter] = useState<FilterTab>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ title: string; url: string } | null>(null);
 
   const expandParam = searchParams.get('expand');
 
@@ -115,6 +125,9 @@ export function MuralPage() {
     if (filter === 'announcement') {
       return notices.filter((n) => n.category === 'announcement');
     }
+    if (filter === 'event') {
+      return notices.filter((n) => n.category === 'event');
+    }
     if (filter === 'schedules') {
       return notices.filter(
         (n) =>
@@ -133,8 +146,13 @@ export function MuralPage() {
     userProfile.role === 'developer' ||
     userProfile.role === 'professor';
 
+  const rawTab = searchParams.get('tab');
   const activeSection: MuralHubTab =
-    canComposeNotices && searchParams.get('tab') === 'enviar' ? 'enviar' : 'mural';
+    canComposeNotices && rawTab === 'enviar'
+      ? 'enviar'
+      : rawTab === 'calendario'
+        ? 'calendario'
+        : 'mural';
 
   const handleSectionChange = (nextTab: MuralHubTab) => {
     setSearchParams(nextTab === 'mural' ? {} : { tab: nextTab }, { replace: true });
@@ -146,11 +164,13 @@ export function MuralPage() {
 
   return (
     <AppShell
-      title={canComposeNotices ? 'Mural & Avisos' : 'Mural de Avisos'}
+      title={canComposeNotices ? 'Mural, Eventos & Avisos' : 'Mural & Calendário'}
       subtitle={
         activeSection === 'enviar'
-          ? 'Publique comunicados no mural e envie notificações push direcionadas'
-          : 'Comunicados, dias de treino e cancelamentos (cada aviso permanece no mural por 72h)'
+          ? 'Publique comunicados com foto no mural e envie notificações push direcionadas'
+          : activeSection === 'calendario'
+            ? 'Eventos do ano, campeonatos, exames de faixa e programação oficial da rede'
+            : 'Comunicados, dias de treino e cancelamentos (cada aviso permanece no mural por 72h)'
       }
       actions={
         canComposeNotices && activeSection === 'mural' ? (
@@ -165,28 +185,37 @@ export function MuralPage() {
         ) : undefined
       }
     >
-      {canComposeNotices ? (
-        <HubTabs
-          tabs={[
-            {
-              id: 'mural',
-              label: 'Mural de Avisos',
-              icon: Bell,
-              badge: unreadCount,
-            },
-            {
-              id: 'enviar',
-              label: 'Enviar Aviso',
-              icon: Megaphone,
-            },
-          ]}
-          activeTab={activeSection}
-          onChange={handleSectionChange}
-        />
-      ) : null}
+      <HubTabs
+        tabs={[
+          {
+            id: 'mural',
+            label: 'Mural de Avisos',
+            icon: Bell,
+            badge: unreadCount,
+          },
+          {
+            id: 'calendario',
+            label: 'Calendário de Eventos',
+            icon: CalendarDays,
+          },
+          ...(canComposeNotices
+            ? [
+                {
+                  id: 'enviar' as const,
+                  label: 'Enviar Aviso',
+                  icon: Megaphone,
+                },
+              ]
+            : []),
+        ]}
+        activeTab={activeSection}
+        onChange={handleSectionChange}
+      />
 
       {activeSection === 'enviar' ? (
         <AdminMessagesPage embedded />
+      ) : activeSection === 'calendario' ? (
+        <CalendarEventsSection />
       ) : (
         <div className="space-y-5">
           <div className="flex flex-wrap gap-2">
@@ -194,6 +223,7 @@ export function MuralPage() {
               [
                 { id: 'all', label: `Todos (${notices.length})` },
                 { id: 'announcement', label: 'Comunicados' },
+                { id: 'event', label: 'Eventos' },
                 { id: 'schedules', label: 'Aulas e Cancelamentos' },
                 ...(!isPoloBillingExempt
                   ? ([{ id: 'payment', label: 'Mensalidade' }] as const)
@@ -316,6 +346,29 @@ export function MuralPage() {
                     {notice.body}
                   </p>
 
+                  {notice.imageUrl ? (
+                    <div className="mt-3">
+                      <img
+                        src={notice.imageUrl}
+                        alt={`Foto do aviso ${notice.title}`}
+                        loading="lazy"
+                        onClick={
+                          isExpanded
+                            ? (e) => {
+                                e.stopPropagation();
+                                setLightboxImage({ title: notice.title, url: notice.imageUrl! });
+                              }
+                            : undefined
+                        }
+                        className={
+                          isExpanded
+                            ? 'max-h-[460px] w-full cursor-zoom-in rounded-2xl border border-slate-200 bg-slate-100 object-contain'
+                            : 'max-h-44 w-full rounded-xl border border-slate-200 bg-slate-100 object-cover'
+                        }
+                      />
+                    </div>
+                  ) : null}
+
                   <div
                     className={`flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 ${
                       isExpanded ? 'mt-5 pt-4 text-xs sm:text-sm text-slate-600' : 'mt-3 pt-2.5 text-xs text-slate-500'
@@ -365,6 +418,40 @@ export function MuralPage() {
         )}
         </div>
       )}
+
+      {lightboxImage ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Foto ampliada: ${lightboxImage.title}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-[2px]"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3 text-white">
+              <p className="truncate text-sm font-bold">{lightboxImage.title}</p>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white"
+                aria-label="Fechar foto"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="bg-slate-950 p-3">
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.title}
+                className="max-h-[75vh] w-full rounded-xl object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
     </AppShell>
   );
 }

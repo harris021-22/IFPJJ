@@ -24,6 +24,7 @@ import type {
 } from '../schemas/student';
 import type {
   ApprovalStatus,
+  AthleteGender,
   BeltColor,
   BeltHistoryEntry,
   BillingMode,
@@ -48,6 +49,10 @@ export function mapStudent(id: string, data: Record<string, unknown>): Student {
     email: String(data.email ?? ''),
     phone: String(data.phone ?? ''),
     birthDate: String(data.birthDate ?? ''),
+    gender:
+      data.gender === 'masculino' || data.gender === 'feminino'
+        ? (data.gender as AthleteGender)
+        : null,
     emergencyContact: String(data.emergencyContact ?? ''),
     poloId: String(data.poloId ?? ''),
     professorId: String(data.professorId ?? ''),
@@ -211,6 +216,8 @@ export async function createStudentByStaff(
     email: values.email.trim().toLowerCase(),
     phone: values.phone.trim(),
     birthDate: values.birthDate,
+    gender:
+      values.gender === 'masculino' || values.gender === 'feminino' ? values.gender : null,
     emergencyContact: values.emergencyContact.trim(),
     poloId: values.poloId,
     professorId: values.professorId,
@@ -271,6 +278,8 @@ export async function submitStudentOnboarding(
     email: values.email.trim().toLowerCase(),
     phone: values.phone.trim(),
     birthDate: values.birthDate,
+    gender:
+      values.gender === 'masculino' || values.gender === 'feminino' ? values.gender : null,
     emergencyContact: values.emergencyContact.trim(),
     photoUrl: normalizedPhotoUrl,
     poloId: values.poloId,
@@ -349,6 +358,8 @@ export async function updateStudent(
       email: values.email.trim().toLowerCase(),
       phone: values.phone.trim(),
       birthDate: values.birthDate,
+      gender:
+        values.gender === 'masculino' || values.gender === 'feminino' ? values.gender : null,
       emergencyContact: values.emergencyContact.trim(),
       poloId: values.poloId,
       professorId: values.professorId,
@@ -371,6 +382,8 @@ export async function updateStudent(
       email: values.email.trim().toLowerCase(),
       phone: values.phone.trim(),
       birthDate: values.birthDate,
+      gender:
+        values.gender === 'masculino' || values.gender === 'feminino' ? values.gender : null,
       emergencyContact: values.emergencyContact.trim(),
       poloId: values.poloId,
       professorId: values.professorId,
@@ -432,6 +445,17 @@ export async function updateStudent(
   await batch.commit();
 }
 
+export async function updateStudentPhotoOnly(
+  studentId: string,
+  photoUrl: string | null,
+): Promise<void> {
+  const firestore = getDb();
+  await updateDoc(doc(firestore, 'students', studentId), {
+    photoUrl,
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export async function updateStudentSelfProfile(
   studentId: string,
   payload: {
@@ -440,6 +464,7 @@ export async function updateStudentSelfProfile(
     heightCm: number | null;
     phone?: string;
     birthDate?: string;
+    gender?: AthleteGender | null;
     emergencyContact?: string;
   },
 ): Promise<void> {
@@ -455,6 +480,9 @@ export async function updateStudentSelfProfile(
   }
   if (payload.birthDate !== undefined) {
     updateData.birthDate = payload.birthDate.trim();
+  }
+  if (payload.gender !== undefined) {
+    updateData.gender = payload.gender;
   }
   if (payload.emergencyContact !== undefined) {
     updateData.emergencyContact = payload.emergencyContact.trim();
@@ -773,6 +801,11 @@ export async function upsertMemberProfile(params: {
   const resolvedProfessorId = params.values.professorId || '';
 
   if (existingSnap.exists()) {
+    const existingPhoto =
+      (existingSnap.data().photoUrl as string | null | undefined) ??
+      params.existingStudent?.photoUrl ??
+      null;
+    const resolvedFallbackPhoto = !existingPhoto ? params.targetUser.photoUrl ?? null : null;
     batch.update(studentRef, {
       uid: params.targetUser.uid,
       memberRole: params.targetUser.role,
@@ -780,6 +813,10 @@ export async function upsertMemberProfile(params: {
       email: normalizedEmail,
       phone: params.values.phone.trim(),
       birthDate: params.values.birthDate,
+      gender:
+        params.values.gender === 'masculino' || params.values.gender === 'feminino'
+          ? params.values.gender
+          : null,
       emergencyContact: params.values.emergencyContact.trim(),
       poloId: resolvedPoloId,
       professorId: resolvedProfessorId,
@@ -792,6 +829,7 @@ export async function upsertMemberProfile(params: {
       dueDay: params.values.dueDay || BILLING_DUE_DAY,
       enrolledAt: params.values.enrolledAt || today,
       deactivatedAt,
+      ...(resolvedFallbackPhoto ? { photoUrl: resolvedFallbackPhoto } : {}),
       updatedAt: serverTimestamp(),
     });
 
@@ -842,6 +880,10 @@ export async function upsertMemberProfile(params: {
       email: normalizedEmail,
       phone: params.values.phone.trim(),
       birthDate: params.values.birthDate,
+      gender:
+        params.values.gender === 'masculino' || params.values.gender === 'feminino'
+          ? params.values.gender
+          : null,
       emergencyContact: params.values.emergencyContact.trim(),
       poloId: resolvedPoloId,
       professorId: resolvedProfessorId,

@@ -2,15 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
+  Building2,
   CalendarClock,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  MapPin,
   QrCode,
   RotateCcw,
   Send,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { copyTextToClipboard, sortPolosWithHomeFirst } from '../../lib/clipboard';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import {
   formatDaysOfWeek,
@@ -27,8 +32,15 @@ import {
   subscribeStudentTodayCheckInRequest,
 } from '../../services/attendance';
 import { DEFAULT_BILLING_SETTINGS, getBillingSettings } from '../../services/billing';
+import { listActivePolos } from '../../services/polos';
 import { listClassSchedulesByPolo } from '../../services/schedules';
-import type { Attendance, BillingSettings, CheckInRequest, ClassSchedule } from '../../types/models';
+import type {
+  Attendance,
+  BillingSettings,
+  CheckInRequest,
+  ClassSchedule,
+  Polo,
+} from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
 import { QrScanner } from '../../components/qr/QrScanner';
 import { CardSkeleton } from '../../components/ui/Skeleton';
@@ -39,7 +51,7 @@ type CheckInTab = 'aula' | 'qr';
 type ScanState =
   | { status: 'scanning' }
   | { status: 'processing' }
-  | { status: 'success'; date: string }
+  | { status: 'success'; date: string; poloName?: string | null; isVisitor?: boolean }
   | { status: 'error'; message: string };
 
 export function StudentCheckInPage() {
@@ -49,6 +61,9 @@ export function StudentCheckInPage() {
   const [activeTab, setActiveTab] = useState<CheckInTab>('aula');
   const [scanState, setScanState] = useState<ScanState>({ status: 'scanning' });
   const [billingSettings, setBillingSettings] = useState<BillingSettings>(DEFAULT_BILLING_SETTINGS);
+  const [polos, setPolos] = useState<Polo[]>([]);
+  const [selectedPoloId, setSelectedPoloId] = useState<string>(studentProfile?.poloId ?? '');
+  const [copiedAddress, setCopiedAddress] = useState(false);
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [todayRequest, setTodayRequest] = useState<CheckInRequest | null>(null);
@@ -72,25 +87,31 @@ export function StudentCheckInPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Carrega horários do polo e configurações de cobrança sob demanda, mantendo escuta só do check-in de hoje
   useEffect(() => {
-    if (!studentProfile?.poloId || !studentProfile?.id) {
+    if (studentProfile?.poloId) {
+      setSelectedPoloId((prev) => prev || studentProfile.poloId);
+    }
+  }, [studentProfile?.poloId]);
+
+  // Carrega lista de polos ativos (cacheada) + configurações de cobrança + escuta do check-in de hoje
+  useEffect(() => {
+    if (!studentProfile?.id) {
       setLoadingSchedules(false);
       return;
     }
 
     let active = true;
     const currentStudentId = studentProfile.id;
-    setLoadingSchedules(true);
 
     Promise.all([
-      listClassSchedulesByPolo(studentProfile.poloId).catch(() => []),
+      listActivePolos().catch(() => []),
       getBillingSettings().catch(() => DEFAULT_BILLING_SETTINGS),
-    ]).then(([list, settings]) => {
+    ]).then(([polosList, settings]) => {
       if (!active) return;
-      setSchedules(list.filter((s) => s.active));
+      const ordered = sortPolosWithHomeFirst(polosList, studentProfile.poloId);
+      setPolos(ordered);
       setBillingSettings(settings);
-      setLoadingSchedules(false);
+      setSelectedPoloId((prev) => prev || studentProfile.poloId || ordered[0]?.id || '');
     });
 
     const unsubRequest = subscribeStudentTodayCheckInRequest(
@@ -137,7 +158,56 @@ export function StudentCheckInPage() {
       unsubRequest();
       unsubAttendance();
     };
-  }, [studentProfile?.id, studentProfile?.poloId, today, refreshStudentProfile]);
+  }, [studentProfile?.id, today, refreshStudentProfile]);
+
+  // Carrega os horários de aula do polo selecionado (próprio ou visitante)
+  useEffect(() => {
+    if (!selectedPoloId) {
+      setSchedules([]);
+      setLoadingSchedules(false);
+      return;
+    }
+    let active = true;
+    setLoadingSchedules(true);
+    listClassSchedulesByPolo(selectedPoloId)
+      .then((list) => {
+        if (active) setSchedules(list.filter((s) => s.active));
+      })
+      .catch(() => {
+        if (active) setSchedules([]);
+      })
+      .finally(() => {
+        if (active) setLoadingSchedules(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPoloId]);
+
+  const homePolo = useMemo(
+    () => polos.find((p) => p.id === studentProfile?.poloId) ?? null,
+    [polos, studentProfile?.poloId],
+  );
+  const selectedPolo = useMemo(
+    () => polos.find((p) => p.id === selectedPoloId) ?? homePolo ?? null,
+    [polos, selectedPoloId, homePolo],
+  );
+  const isVisitingOtherPolo = Boolean(
+    studentProfile?.poloId && selectedPoloId && selectedPoloId !== studentProfile.poloId,
+  );
+
+  const handleCopyAddress = async () => {
+    const address = selectedPolo?.address?.trim();
+    if (!address) return;
+    const ok = await copyTextToClipboard(address);
+    if (ok) {
+      setCopiedAddress(true);
+      showToast('Endereço copiado! Cole no Maps ou na Uber.', 'success');
+      window.setTimeout(() => setCopiedAddress(false), 2000);
+    } else {
+      showToast('Não foi possível copiar o endereço.', 'error');
+    }
+  };
 
   const todaySchedules = useMemo(() => getTodaySchedules(schedules, now), [schedules, now]);
   const todayWeekdayName = WEEKDAYS.find((w) => w.value === now.getDay())?.full ?? '';
@@ -152,8 +222,15 @@ export function StudentCheckInPage() {
         schedule,
         userProfile,
         billingSettings,
+        poloName: selectedPolo?.name ?? null,
+        homePoloName: homePolo?.name ?? null,
       });
-      showToast('Check-in enviado para aprovação do professor!', 'success');
+      showToast(
+        isVisitingOtherPolo
+          ? `Check-in de visitante enviado para o professor de ${selectedPolo?.name ?? 'outro polo'}!`
+          : 'Check-in enviado para aprovação do professor!',
+        'success',
+      );
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : 'Não foi possível enviar o check-in. Tente novamente.';
@@ -187,9 +264,15 @@ export function StudentCheckInPage() {
           rawQrText,
           userProfile,
           billingSettings,
+          homePoloName: homePolo?.name ?? null,
         });
         await refreshStudentProfile();
-        setScanState({ status: 'success', date: result.date });
+        setScanState({
+          status: 'success',
+          date: result.date,
+          poloName: result.poloName,
+          isVisitor: result.isVisitor,
+        });
       } catch (err: unknown) {
         const message =
           err instanceof Error
@@ -198,7 +281,7 @@ export function StudentCheckInPage() {
         setScanState({ status: 'error', message });
       }
     },
-    [user, userProfile, studentProfile, billingSettings, refreshStudentProfile],
+    [user, userProfile, studentProfile, billingSettings, homePolo?.name, refreshStudentProfile],
   );
 
   if (!studentProfile) return null;
@@ -218,6 +301,81 @@ export function StudentCheckInPage() {
       }
     >
       <div className="mx-auto max-w-xl space-y-5">
+        {/* Seletor de Polo do Treino + Endereço para Maps / Uber */}
+        {polos.length > 0 ? (
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2">
+                <Building2 className="h-4.5 w-4.5 shrink-0 text-[#C81E1E]" />
+                <div>
+                  <label
+                    htmlFor="checkin-polo-select"
+                    className="block text-xs font-extrabold text-slate-900 uppercase tracking-wide"
+                  >
+                    Polo do Treino
+                  </label>
+                  <p className="text-[11px] text-slate-500">
+                    Treinando fora hoje? Troque o polo para ver horários ou copiar o endereço.
+                  </p>
+                </div>
+              </div>
+
+              <select
+                id="checkin-polo-select"
+                value={selectedPoloId}
+                onChange={(e) => {
+                  setCopiedAddress(false);
+                  setSelectedPoloId(e.target.value);
+                }}
+                className="min-h-10 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-bold text-slate-800 sm:max-w-[230px]"
+              >
+                {polos.map((polo) => (
+                  <option key={polo.id} value={polo.id}>
+                    {polo.id === studentProfile.poloId ? `${polo.name} (Meu polo)` : polo.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isVisitingOtherPolo ? (
+              <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-900">
+                <strong>Visita a outro polo:</strong> sua solicitação irá para aprovação do professor
+                de <strong>{selectedPolo?.name}</strong> (ou escaneie o QR Code presencial).
+              </div>
+            ) : null}
+
+            {selectedPolo?.address?.trim() ? (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
+                <p className="flex min-w-0 flex-1 items-start gap-1.5 text-xs text-slate-700">
+                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#C81E1E]" />
+                  <span>{selectedPolo.address}</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={handleCopyAddress}
+                  className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                    copiedAddress
+                      ? 'bg-emerald-600 text-white'
+                      : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  {copiedAddress ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Copiado!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-[#C81E1E]" />
+                      Copiar endereço
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         {alreadyCheckedIn && scanState.status !== 'success' ? (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
@@ -226,8 +384,16 @@ export function StudentCheckInPage() {
             </h2>
             <p className="mt-1 text-sm text-emerald-800">
               {todayRequest?.status === 'aprovado'
-                ? `Seu check-in na aula "${todayRequest.scheduleTitle}" (${todayRequest.scheduleTime}) foi aprovado pelo professor em ${formatDateBR(today)}.`
-                : `Você já realizou seu check-in em ${formatDateBR(today)}.`}
+                ? `Seu check-in${
+                    todayRequest.isVisitor && todayRequest.poloName
+                      ? ` como visitante em ${todayRequest.poloName}`
+                      : ''
+                  } na aula "${todayRequest.scheduleTitle}" (${todayRequest.scheduleTime}) foi aprovado pelo professor em ${formatDateBR(today)}.`
+                : `Você já realizou seu check-in${
+                    todayAttendance?.isVisitor && todayAttendance?.poloName
+                      ? ` como visitante em ${todayAttendance.poloName}`
+                      : ''
+                  } em ${formatDateBR(today)}.`}
             </p>
             <Link
               to="/aluno"
@@ -241,8 +407,11 @@ export function StudentCheckInPage() {
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
             <h2 className="mt-3 text-lg font-extrabold text-emerald-900">Check-in Confirmado!</h2>
             <p className="mt-1 text-sm text-emerald-800">
-              Presença registrada via QR Code em {formatDateBR(scanState.date)}. Seu contador de
-              aulas foi atualizado automaticamente.
+              Presença registrada via QR Code em {formatDateBR(scanState.date)}
+              {scanState.isVisitor && scanState.poloName
+                ? ` (visitante em ${scanState.poloName})`
+                : ''}
+              . Seu contador de aulas foi atualizado automaticamente.
             </p>
             <Link
               to="/aluno"
@@ -290,8 +459,12 @@ export function StudentCheckInPage() {
                       Check-in enviado! Aguardando aprovação
                     </h2>
                     <p className="mt-1.5 text-sm text-amber-900">
-                      Você solicitou presença na aula <strong>{todayRequest.scheduleTitle}</strong>{' '}
-                      ({todayRequest.scheduleTime}). Assim que o professor aprovar, sua frequência
+                      Você solicitou presença
+                      {todayRequest.isVisitor && todayRequest.poloName
+                        ? ` como visitante em ${todayRequest.poloName}`
+                        : ''}{' '}
+                      na aula <strong>{todayRequest.scheduleTitle}</strong> (
+                      {todayRequest.scheduleTime}). Assim que o professor aprovar, sua frequência
                       será atualizada automaticamente.
                     </p>
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2">

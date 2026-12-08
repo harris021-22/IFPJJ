@@ -1,5 +1,6 @@
 import { MoreVertical } from 'lucide-react';
 import { getStudentFinancialDotInfo } from '../../lib/attendance';
+import { calculateBjjCategory } from '../../lib/bjjCategory';
 import type { BillingSettings, Student } from '../../types/models';
 import { RoleBadge, StudentStatusDot } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
@@ -35,6 +36,12 @@ export function CompactStudentMobileRow({
     student,
     billingSettings,
   });
+  const categoryInfo = calculateBjjCategory({
+    birthDate: student.birthDate,
+    weightKg: student.weightKg,
+    belt: student.currentBelt,
+    gender: student.gender,
+  });
 
   return (
     <li className="flex items-center justify-between gap-2.5 px-3.5 py-2.5">
@@ -44,14 +51,21 @@ export function CompactStudentMobileRow({
         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
       >
         <StudentAvatar name={student.fullName} photoUrl={student.photoUrl} size="md" />
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-sm font-bold text-slate-900">
-            {student.fullName}
-          </span>
-          {showRoleBadge && student.memberRole && student.memberRole !== 'aluno' ? (
-            <RoleBadge role={student.memberRole} />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-sm font-bold text-slate-900">
+              {student.fullName}
+            </span>
+            {showRoleBadge && student.memberRole && student.memberRole !== 'aluno' ? (
+              <RoleBadge role={student.memberRole} />
+            ) : null}
+            {!hidePaymentStatus ? <StudentStatusDot {...dotInfo} /> : null}
+          </div>
+          {categoryInfo.status === 'complete' && categoryInfo.compactLabel ? (
+            <p className="truncate text-[11px] font-medium text-slate-500">
+              {categoryInfo.compactLabel}
+            </p>
           ) : null}
-          {!hidePaymentStatus ? <StudentStatusDot {...dotInfo} /> : null}
         </div>
       </button>
 

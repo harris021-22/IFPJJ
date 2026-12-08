@@ -15,6 +15,7 @@ import { BELT_OPTIONS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useScopedPolos } from '../../hooks/useScopedPolos';
 import { canStaffManageStudentAttendance } from '../../lib/attendance';
+import { calculateBjjCategory } from '../../lib/bjjCategory';
 import { formatDateBR, getTodayDateString } from '../../lib/dates';
 import type { SinglePaymentValues } from '../../schemas/payment';
 import type { BeltPromotionValues, StudentFormValues } from '../../schemas/student';
@@ -211,7 +212,10 @@ export function ProfessorDashboardPage() {
         }),
       );
       for (const { prof, doc: profDoc } of profEntries) {
-        pushTeamMember(profDoc ?? buildTeamFallback(prof, poloId), prof.role);
+        const mergedProf = profDoc
+          ? { ...profDoc, photoUrl: profDoc.photoUrl || prof.photoUrl || null }
+          : buildTeamFallback(prof, poloId);
+        pushTeamMember(mergedProf, prof.role);
       }
 
       for (const summary of activePolo?.professorSummaries ?? []) {
@@ -238,10 +242,11 @@ export function ProfessorDashboardPage() {
       }
 
       for (const mon of monitorsList) {
-        pushTeamMember(
-          poloDocByUid.get(mon.uid) ?? buildTeamFallback(mon, poloId),
-          'monitor',
-        );
+        const existingMonDoc = poloDocByUid.get(mon.uid);
+        const mergedMon = existingMonDoc
+          ? { ...existingMonDoc, photoUrl: existingMonDoc.photoUrl || mon.photoUrl || null }
+          : buildTeamFallback(mon, poloId);
+        pushTeamMember(mergedMon, 'monitor');
       }
 
       for (const s of poloList) {
@@ -256,10 +261,11 @@ export function ProfessorDashboardPage() {
       }
 
       if (userProfile && !teamMap.has(userProfile.uid)) {
-        pushTeamMember(
-          selfDoc ?? poloDocByUid.get(userProfile.uid) ?? buildTeamFallback(userProfile, poloId),
-          userProfile.role,
-        );
+        const ownDoc = selfDoc ?? poloDocByUid.get(userProfile.uid);
+        const mergedSelf = ownDoc
+          ? { ...ownDoc, photoUrl: ownDoc.photoUrl || userProfile.photoUrl || null }
+          : buildTeamFallback(userProfile, poloId);
+        pushTeamMember(mergedSelf, userProfile.role);
       }
 
       if (canManage) {
@@ -786,6 +792,19 @@ export function ProfessorDashboardPage() {
                             <p className="tabular-nums mt-1 text-[11px] text-slate-500">
                               Desde {formatDateBR(s.currentBeltDate)}
                             </p>
+                            {(() => {
+                              const cat = calculateBjjCategory({
+                                birthDate: s.birthDate,
+                                weightKg: s.weightKg,
+                                belt: s.currentBelt,
+                                gender: s.gender,
+                              });
+                              return cat.status === 'complete' && cat.compactLabel ? (
+                                <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
+                                  {cat.compactLabel}
+                                </p>
+                              ) : null;
+                            })()}
                           </td>
                           <td className="tabular-nums px-4 py-3.5 text-xs text-slate-700">
                             <div>

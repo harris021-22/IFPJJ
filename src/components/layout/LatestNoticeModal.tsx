@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bell,
   CalendarClock,
+  CalendarDays,
   CreditCard,
   Megaphone,
 } from 'lucide-react';
@@ -48,6 +49,12 @@ const CATEGORY_META: Record<
     badgeClass: 'bg-amber-100 text-amber-900',
     boxClass: 'border-amber-200 bg-amber-50/50',
     Icon: CreditCard,
+  },
+  event: {
+    label: 'Evento do Calendário',
+    badgeClass: 'bg-indigo-100 text-indigo-800',
+    boxClass: 'border-indigo-200 bg-indigo-50/50',
+    Icon: CalendarDays,
   },
 };
 
@@ -99,6 +106,14 @@ export function LatestNoticeModal() {
           <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-slate-700">
             {entryPopupNotice.body}
           </p>
+
+          {entryPopupNotice.imageUrl ? (
+            <img
+              src={entryPopupNotice.imageUrl}
+              alt={`Foto de ${entryPopupNotice.title}`}
+              className="mt-3 max-h-56 w-full rounded-xl border border-slate-200 bg-white object-cover"
+            />
+          ) : null}
 
           <p className="mt-3 text-[11px] font-medium text-slate-500">
             Por {entryPopupNotice.authorName}

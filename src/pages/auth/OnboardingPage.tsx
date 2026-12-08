@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Camera, LogOut, Send } from 'lucide-react';
+import { Camera, Crop, LogOut, Send } from 'lucide-react';
 import { BELT_OPTIONS, BRAND } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
-import { compressAvatarImage, uploadUserAvatar } from '../../lib/avatar';
+import {
+  compressAvatarImage,
+  uploadUserAvatar,
+  validateAvatarFile,
+  type AvatarCropRect,
+} from '../../lib/avatar';
 import {
   getTodayDateString,
   isAdultFromBirthDate,
@@ -17,6 +22,7 @@ import {
 import { listActivePolos } from '../../services/polos';
 import { submitStudentOnboarding } from '../../services/students';
 import type { Polo } from '../../types/models';
+import { AvatarCropModal } from '../../components/ui/AvatarCropModal';
 import { StudentAvatar } from '../../components/ui/StudentAvatar';
 import { useToast } from '../../components/ui/Toast';
 
@@ -27,6 +33,8 @@ export function OnboardingPage() {
   const [polos, setPolos] = useState<Polo[]>([]);
   const [loadingPolos, setLoadingPolos] = useState(true);
   const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [cropModalFile, setCropModalFile] = useState<File | null>(null);
+  const [lastOriginalFile, setLastOriginalFile] = useState<File | null>(null);
 
   const today = getTodayDateString();
 
@@ -45,6 +53,7 @@ export function OnboardingPage() {
       email: userProfile?.email || user?.email || '',
       phone: '',
       birthDate: '',
+      gender: '',
       emergencyContact: '',
       poloId: '',
       professorId: '',
@@ -114,18 +123,32 @@ export function OnboardingPage() {
     }
   }, [isMinor, errors.emergencyContact, clearErrors]);
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
+    try {
+      validateAvatarFile(file);
+      setCropModalFile(file);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Arquivo de imagem inválido.';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleConfirmCrop = async (crop: AvatarCropRect) => {
+    if (!cropModalFile) return;
+
     setProcessingPhoto(true);
     try {
       const uploadedUrl = user?.uid
-        ? await uploadUserAvatar(user.uid, file)
-        : await compressAvatarImage(file);
+        ? await uploadUserAvatar(user.uid, cropModalFile, crop)
+        : await compressAvatarImage(cropModalFile, crop);
       setValue('photoUrl', uploadedUrl, { shouldValidate: true });
-      showToast('Foto carregada com sucesso!', 'success');
+      setLastOriginalFile(cropModalFile);
+      setCropModalFile(null);
+      showToast('Foto ajustada com sucesso!', 'success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao processar a imagem.';
       showToast(msg, 'error');
@@ -134,14 +157,31 @@ export function OnboardingPage() {
     }
   };
 
+  const handleInvalidSubmit = (formErrors: FieldErrors<StudentOnboardingValues>) => {
+    const firstError = Object.values(formErrors).find((item) => item?.message);
+    showToast(
+      firstError?.message
+        ? String(firstError.message)
+        : 'Confira os campos obrigatórios antes de enviar o pré-cadastro.',
+      'error',
+    );
+  };
+
   const onSubmit = async (values: StudentOnboardingValues) => {
     if (!user) return;
     try {
       const created = await submitStudentOnboarding(user.uid, values);
       setStudentProfileDirect(created);
       showToast('Pré-cadastro enviado! Aguarde a aprovação do seu professor.', 'success');
-    } catch {
-      showToast('Não foi possível enviar seu pré-cadastro. Tente novamente.', 'error');
+    } catch (err: unknown) {
+      console.error('Erro ao enviar pré-cadastro:', err);
+      const code = (err as { code?: string })?.code ?? '';
+      showToast(
+        code === 'permission-denied' || code === 'firestore/permission-denied'
+          ? 'Sem permissão para salvar o pré-cadastro no momento. Recarregue e tente novamente.'
+          : 'Não foi possível enviar seu pré-cadastro. Tente novamente.',
+        'error',
+      );
     }
   };
 
@@ -183,7 +223,7 @@ export function OnboardingPage() {
             tente novamente mais tarde.
           </div>
         ) : (
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          <form onSubmit={handleSubmit(onSubmit, handleInvalidSubmit)} className="space-y-4">
             <input type="hidden" {...register('photoUrl')} />
             <input
               ref={fileInputRef}
@@ -231,6 +271,17 @@ export function OnboardingPage() {
                           ? 'Trocar Foto'
                           : 'Escolher / Tirar Foto'}
                     </button>
+                    {lastOriginalFile ? (
+                      <button
+                        type="button"
+                        disabled={processingPhoto}
+                        onClick={() => setCropModalFile(lastOriginalFile)}
+                        className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        <Crop className="h-4 w-4" />
+                        Ajustar enquadramento
+                      </button>
+                    ) : null}
                   </div>
                   {errors.photoUrl ? (
                     <p className="mt-2 text-xs font-semibold text-red-600">
@@ -295,6 +346,20 @@ export function OnboardingPage() {
                 {errors.birthDate ? (
                   <p className="mt-1 text-xs text-red-600">{errors.birthDate.message}</p>
                 ) : null}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Sexo (Categoria de Competição)
+                </label>
+                <select
+                  {...register('gender')}
+                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
+                >
+                  <option value="">Não informar agora</option>
+                  <option value="masculino">Masculino</option>
+                  <option value="feminino">Feminino</option>
+                </select>
               </div>
 
               <div>
@@ -417,6 +482,14 @@ export function OnboardingPage() {
           </form>
         )}
       </div>
+
+      <AvatarCropModal
+        open={Boolean(cropModalFile)}
+        file={cropModalFile}
+        confirming={processingPhoto}
+        onCancel={() => setCropModalFile(null)}
+        onConfirm={handleConfirmCrop}
+      />
     </div>
   );
 }

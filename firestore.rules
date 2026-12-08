@@ -85,8 +85,8 @@ service cloud.firestore {
           photo is string
           && (
             (
-              photo.size() <= 1024
-              && photo.matches('^https://firebasestorage\\.googleapis\\.com/.*')
+              photo.size() <= 2048
+              && photo.matches('^https://(firebasestorage\\.googleapis\\.com|storage\\.googleapis\\.com)/.*')
             )
             || (
               photo.size() <= 200000
@@ -210,8 +210,8 @@ service cloud.firestore {
         || (
           request.auth.uid == uid
           && request.resource.data.role == resource.data.role
-          && request.resource.data.active == resource.data.active
-          && request.resource.data.poloIds == resource.data.poloIds
+          && request.resource.data.get('active', true) == resource.data.get('active', true)
+          && request.resource.data.get('poloIds', []) == resource.data.get('poloIds', [])
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'name',
             'photoUrl',
@@ -219,7 +219,8 @@ service cloud.firestore {
             'updatedAt'
           ])
           && (
-            request.resource.data.get('notificationPreferences', null) == null
+            !('notificationPreferences' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.get('notificationPreferences', null) == null
             || (
               request.resource.data.get('notificationPreferences', null) is map
               && request.resource.data.notificationPreferences.keys().hasOnly(['payments', 'schedules'])
@@ -260,10 +261,10 @@ service cloud.firestore {
     function isOwnStudentDoc(studentId) {
       return isActiveUser() && (
         studentId == request.auth.uid
-        || resource.data.uid == request.auth.uid
+        || resource.data.get('uid', null) == request.auth.uid
         || (
-          resource.data.uid == null
-          && resource.data.email != null
+          resource.data.get('uid', null) == null
+          && resource.data.get('email', null) != null
           && authEmailLower() != ''
           && resource.data.email.lower() == authEmailLower()
         )
@@ -354,6 +355,47 @@ service cloud.firestore {
         );
     }
 
+    function isValidVisitorAttendanceCounterUpdate(studentId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let newLastDate = request.resource.data.get('lastCheckInDate', null);
+      let prevLastDate = resource.data.get('lastCheckInDate', null);
+      return (isProfessor() || isMonitor())
+        && request.resource.data.poloId == resource.data.poloId
+        && changed.hasOnly(['classesSinceLastBelt', 'totalClasses', 'lastCheckInDate', 'updatedAt'])
+        && request.resource.data.totalClasses is number
+        && request.resource.data.totalClasses >= 0
+        && request.resource.data.classesSinceLastBelt is number
+        && request.resource.data.classesSinceLastBelt >= 0
+        && (
+          (
+            newLastDate is string
+            && newLastDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            && request.resource.data.totalClasses == resource.data.totalClasses + 1
+            && request.resource.data.classesSinceLastBelt == resource.data.classesSinceLastBelt + 1
+            && !exists(/databases/$(database)/documents/attendances/$(studentId + '_' + newLastDate))
+            && existsAfter(/databases/$(database)/documents/attendances/$(studentId + '_' + newLastDate))
+            && getAfter(/databases/$(database)/documents/attendances/$(studentId + '_' + newLastDate)).data.studentId == studentId
+            && isStaffOfPolo(getAfter(/databases/$(database)/documents/attendances/$(studentId + '_' + newLastDate)).data.poloId)
+            && exists(/databases/$(database)/documents/checkInRequests/$(studentId + '_' + newLastDate))
+            && get(/databases/$(database)/documents/checkInRequests/$(studentId + '_' + newLastDate)).data.poloId
+              == getAfter(/databases/$(database)/documents/attendances/$(studentId + '_' + newLastDate)).data.poloId
+          )
+          || (
+            prevLastDate is string
+            && prevLastDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            && request.resource.data.totalClasses == resource.data.totalClasses - 1
+            && request.resource.data.classesSinceLastBelt == resource.data.classesSinceLastBelt - 1
+            && (
+              newLastDate == null
+              || (newLastDate is string && newLastDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))
+            )
+            && exists(/databases/$(database)/documents/attendances/$(studentId + '_' + prevLastDate))
+            && !existsAfter(/databases/$(database)/documents/attendances/$(studentId + '_' + prevLastDate))
+            && isStaffOfPolo(get(/databases/$(database)/documents/attendances/$(studentId + '_' + prevLastDate)).data.poloId)
+          )
+        );
+    }
+
     function isValidStudentSelfProfileUpdate(studentId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       let photo = request.resource.data.get('photoUrl', null);
@@ -361,6 +403,7 @@ service cloud.firestore {
       let height = request.resource.data.get('heightCm', null);
       let phone = request.resource.data.get('phone', '');
       let birthDate = request.resource.data.get('birthDate', '');
+      let gender = request.resource.data.get('gender', null);
       let emergency = request.resource.data.get('emergencyContact', '');
       return isOwnStudentDoc(studentId)
         && changed.hasOnly([
@@ -369,14 +412,16 @@ service cloud.firestore {
           'heightCm',
           'phone',
           'birthDate',
+          'gender',
           'emergencyContact',
           'updatedAt'
         ])
         && isValidPhotoUrl(photo)
-        && (weight == null || (weight is number && weight >= 15 && weight <= 300))
+        && (weight == null || (weight is number && weight >= 10 && weight <= 300))
         && (height == null || (height is number && height >= 80 && height <= 250))
         && (phone == null || (phone is string && phone.size() <= 40))
         && (birthDate == null || (birthDate is string && birthDate.size() <= 20))
+        && (gender == null || gender in ['masculino', 'feminino'])
         && (emergency == null || (emergency is string && emergency.size() <= 120));
     }
 
@@ -509,6 +554,7 @@ service cloud.firestore {
         || isValidCheckInStudentUpdate(studentId)
         || isValidMonitorCheckInStudentUpdate(studentId)
         || isValidStaffAttendanceCounterUpdate(studentId)
+        || isValidVisitorAttendanceCounterUpdate(studentId)
         || isValidStudentSelfProfileUpdate(studentId);
 
       // Monitor NÃO pode excluir alunos; ninguém exceto o próprio Desenvolvedor exclui a ficha do Dev
@@ -618,7 +664,8 @@ service cloud.firestore {
           || data.studentId == request.auth.uid
         )
         && get(studentPath).data.status == 'ativo'
-        && get(studentPath).data.poloId == data.poloId
+        && exists(/databases/$(database)/documents/polos/$(data.poloId))
+        && get(/databases/$(database)/documents/polos/$(data.poloId)).data.active == true
         && exists(qrPath)
         && get(qrPath).data.poloId == data.poloId
         && get(qrPath).data.date == data.date
@@ -670,6 +717,13 @@ service cloud.firestore {
 
       allow create: if isAdmin()
         || isStaffOfPolo(request.resource.data.poloId)
+        || (
+          (isProfessor() || isMonitor())
+          && request.resource.data.get('studentUid', null) == request.auth.uid
+          && attendanceId == (request.resource.data.studentId + '_' + request.resource.data.date)
+          && exists(/databases/$(database)/documents/polos/$(request.resource.data.poloId))
+          && get(/databases/$(database)/documents/polos/$(request.resource.data.poloId)).data.active == true
+        )
         || (
           request.resource.data.get('studentUid', null) == request.auth.uid
           && hasOwnCheckInBillingAccess()
@@ -863,7 +917,8 @@ service cloud.firestore {
           || data.studentId == request.auth.uid
         )
         && get(studentPath).data.status == 'ativo'
-        && get(studentPath).data.poloId == data.poloId
+        && exists(/databases/$(database)/documents/polos/$(data.poloId))
+        && get(/databases/$(database)/documents/polos/$(data.poloId)).data.active == true
         && exists(schedulePath)
         && get(schedulePath).data.poloId == data.poloId
         && get(schedulePath).data.active == true
@@ -1011,6 +1066,13 @@ service cloud.firestore {
           )
         );
       allow write: if false;
+    }
+
+    // ---------- Coleção calendarEvents/{eventId} ----------
+
+    match /calendarEvents/{eventId} {
+      allow read: if isActiveUser();
+      allow create, update, delete: if isAdmin();
     }
   }
 }

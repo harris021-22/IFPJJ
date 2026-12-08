@@ -431,9 +431,16 @@ export function ProfessorQrCodePage() {
                       className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 sm:flex-row sm:items-center"
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {req.studentName}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-sm font-bold text-slate-900">
+                            {req.studentName}
+                          </p>
+                          {req.isVisitor ? (
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                              Visitante{req.homePoloName ? ` · ${req.homePoloName}` : ''}
+                            </span>
+                          ) : null}
+                        </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
                           <span className="font-semibold text-slate-800">{req.scheduleTitle}</span>
                           <span className="tabular-nums inline-flex items-center gap-1">
@@ -557,11 +564,16 @@ export function ProfessorQrCodePage() {
                         className="flex items-start justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                             <span className="truncate text-sm font-semibold text-slate-900">
                               {att.studentName}
                             </span>
+                            {att.isVisitor ? (
+                              <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                                Visitante
+                              </span>
+                            ) : null}
                           </div>
                           {att.scheduleTitle ? (
                             <p className="mt-0.5 pl-6 text-[11px] font-medium text-slate-600">

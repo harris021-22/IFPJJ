@@ -208,12 +208,13 @@ export function AdminProfessorsPage({ embedded = false }: { embedded?: boolean }
     const q = studentSearch.trim().toLowerCase();
     return users.filter((u) => {
       if (u.role !== 'aluno') return false;
+      if (!studentByUid.has(u.uid)) return false;
       if (q && !u.name.toLowerCase().includes(q) && !u.email.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [users, studentSearch]);
+  }, [users, studentByUid, studentSearch]);
 
   const counts = useMemo(() => {
     return {

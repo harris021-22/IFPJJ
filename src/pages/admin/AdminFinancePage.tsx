@@ -215,6 +215,7 @@ export function AdminFinancePage() {
     for (const u of users) {
       if (!u.active || !isPayingRole(u.role)) continue;
       const linked = studentByUid.get(u.uid) ?? null;
+      if (u.role === 'aluno' && !linked) continue;
       if (linked && linked.status !== 'ativo') continue;
       seen.add(u.uid);
       const poloId = linked?.poloId || u.poloIds[0] || 'matriz';

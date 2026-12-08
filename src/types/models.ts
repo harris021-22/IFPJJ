@@ -14,6 +14,8 @@ export type BeltColor =
   | 'marrom'
   | 'preta';
 
+export type AthleteGender = 'masculino' | 'feminino';
+
 export type StudentStatus = 'ativo' | 'inativo' | 'pendente_aprovacao';
 export type ApprovalStatus = 'aprovado' | 'pendente' | 'recusado';
 export type PaymentStatus =
@@ -87,7 +89,8 @@ export type MuralNoticeCategory =
   | 'schedule_cancelled'
   | 'schedule_day'
   | 'schedule_reminder'
-  | 'payment';
+  | 'payment'
+  | 'event';
 
 export type MuralNoticeScope = PushAudienceType | 'user';
 
@@ -100,6 +103,8 @@ export interface MuralNotice {
   poloId?: string | null;
   poloName?: string | null;
   targetUid?: string | null;
+  imageUrl?: string | null;
+  imagePath?: string | null;
   url: string;
   authorName: string;
   authorUid?: string | null;
@@ -115,6 +120,7 @@ export interface PushBroadcast {
   audienceLabel: string;
   poloId?: string | null;
   poloName?: string | null;
+  imageUrl?: string | null;
   url: string;
   sentByUid: string;
   sentByName: string;
@@ -166,6 +172,7 @@ export interface Student {
   email: string;
   phone: string;
   birthDate: string;
+  gender?: AthleteGender | null;
   emergencyContact: string;
   poloId: string;
   professorId: string;
@@ -249,6 +256,10 @@ export interface CheckInRequest {
   studentUid?: string | null;
   studentName: string;
   poloId: string;
+  poloName?: string | null;
+  isVisitor?: boolean;
+  homePoloId?: string | null;
+  homePoloName?: string | null;
   professorId: string;
   scheduleId: string;
   scheduleTitle: string;
@@ -268,6 +279,10 @@ export interface Attendance {
   studentUid?: string | null;
   studentName: string;
   poloId: string;
+  poloName?: string | null;
+  isVisitor?: boolean;
+  homePoloId?: string | null;
+  homePoloName?: string | null;
   professorId: string;
   date: string;
   qrToken: string;
@@ -390,6 +405,36 @@ export interface Subscription {
   lastPaidMonth?: string | null;
   nextBillingDate?: string | null;
   failedAttempts: number;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
+export type CalendarEventCategory =
+  | 'campeonato'
+  | 'exame_faixa'
+  | 'seminario'
+  | 'confraternizacao'
+  | 'feriado'
+  | 'outro';
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  description: string;
+  date: string; // YYYY-MM-DD
+  endDate?: string | null;
+  startTime?: string | null; // HH:mm
+  location: string;
+  category: CalendarEventCategory;
+  scope: 'all' | 'polo';
+  poloId?: string | null;
+  poloName?: string | null;
+  imageUrl?: string | null;
+  imagePath?: string | null;
+  reminderEnabled: boolean;
+  reminderDaysBefore: number[];
+  createdByUid: string;
+  createdByName: string;
   createdAt?: Timestamp | string | null;
   updatedAt?: Timestamp | string | null;
 }

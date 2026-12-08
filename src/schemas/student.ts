@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { getMaxStripesForBelt } from '../config/brand';
 import { getAgeFromBirthDate, isMinorFromBirthDate } from '../lib/dates';
 
+export const athleteGenderSchema = z.enum(['', 'masculino', 'feminino']);
+
 export const beltEnum = z.enum([
   'branca',
   'cinza',
@@ -39,6 +41,7 @@ const baseStudentFields = {
   email: z.string().trim().email('E-mail inválido.'),
   phone: z.string().trim().min(8, 'Informe um telefone/WhatsApp válido.'),
   birthDate: birthDateRequiredSchema,
+  gender: athleteGenderSchema.optional(),
   emergencyContact: optionalEmergencyContactSchema,
   poloId: z.string().min(1, 'Selecione o polo.'),
   professorId: z.string().min(1, 'Selecione o professor responsável.'),
@@ -109,6 +112,7 @@ export const studentOnboardingSchema = z
     email: z.string().trim().email('E-mail inválido.'),
     phone: z.string().trim().min(8, 'Informe um telefone/WhatsApp válido.'),
     birthDate: birthDateRequiredSchema,
+    gender: athleteGenderSchema.optional(),
     emergencyContact: optionalEmergencyContactSchema,
     poloId: z.string().min(1, 'Selecione o polo de treino.'),
     professorId: z.string().min(1, 'Selecione seu professor.'),
@@ -141,6 +145,7 @@ export const studentSelfProfileSchema = z
       .refine((val) => !val || (dateRegex.test(val) && getAgeFromBirthDate(val) !== null), {
         message: 'Data de nascimento inválida.',
       }),
+    gender: athleteGenderSchema.optional(),
     emergencyContact: optionalEmergencyContactSchema,
     weightKg: z
       .string()
@@ -149,9 +154,9 @@ export const studentSelfProfileSchema = z
         (val) => {
           if (!val) return true;
           const num = Number(val.replace(',', '.'));
-          return Number.isFinite(num) && num >= 15 && num <= 300;
+          return Number.isFinite(num) && num >= 10 && num <= 300;
         },
-        { message: 'Informe um peso entre 15 e 300 kg.' },
+        { message: 'Informe um peso entre 10 e 300 kg.' },
       ),
     heightCm: z
       .string()

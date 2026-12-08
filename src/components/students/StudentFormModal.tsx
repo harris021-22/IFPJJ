@@ -49,6 +49,7 @@ export function StudentFormModal({
       email: '',
       phone: '',
       birthDate: '2000-01-01',
+      gender: '',
       emergencyContact: '',
       poloId: defaultPoloId || polos[0]?.id || '',
       professorId: '',
@@ -84,6 +85,7 @@ export function StudentFormModal({
         email: student.email,
         phone: student.phone || '',
         birthDate: student.birthDate || '2000-01-01',
+        gender: student.gender ?? '',
         emergencyContact: student.emergencyContact || '',
         poloId: resolvedPoloId,
         professorId: resolvedProfessorId,
@@ -109,6 +111,7 @@ export function StudentFormModal({
         email: '',
         phone: '',
         birthDate: '2000-01-01',
+        gender: '',
         emergencyContact: '',
         poloId: initialPoloId,
         professorId: initialPolo?.professorSummaries[0]?.uid ?? initialPolo?.professorIds[0] ?? '',
@@ -241,6 +244,20 @@ export function StudentFormModal({
             {errors.birthDate ? (
               <p className="mt-1 text-xs text-red-600">{errors.birthDate.message}</p>
             ) : null}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Sexo (Categoria)
+            </label>
+            <select
+              {...register('gender')}
+              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="">Não informado</option>
+              <option value="masculino">Masculino</option>
+              <option value="feminino">Feminino</option>
+            </select>
           </div>
 
           <div>

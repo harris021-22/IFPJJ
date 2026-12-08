@@ -71,6 +71,10 @@ function mapAttendance(id: string, data: Record<string, unknown>): Attendance {
     studentUid: (data.studentUid as string | null) ?? null,
     studentName: String(data.studentName ?? ''),
     poloId: String(data.poloId ?? ''),
+    poloName: (data.poloName as string | null) ?? null,
+    isVisitor: Boolean(data.isVisitor ?? false),
+    homePoloId: (data.homePoloId as string | null) ?? null,
+    homePoloName: (data.homePoloName as string | null) ?? null,
     professorId: String(data.professorId ?? ''),
     date: String(data.date ?? ''),
     qrToken,
@@ -96,6 +100,10 @@ function mapCheckInRequest(id: string, data: Record<string, unknown>): CheckInRe
     studentUid: (data.studentUid as string | null) ?? null,
     studentName: String(data.studentName ?? ''),
     poloId: String(data.poloId ?? ''),
+    poloName: (data.poloName as string | null) ?? null,
+    isVisitor: Boolean(data.isVisitor ?? false),
+    homePoloId: (data.homePoloId as string | null) ?? null,
+    homePoloName: (data.homePoloName as string | null) ?? null,
     professorId: String(data.professorId ?? ''),
     scheduleId: String(data.scheduleId ?? ''),
     scheduleTitle: String(data.scheduleTitle ?? 'Aula de Jiu-Jitsu'),
@@ -232,7 +240,8 @@ export async function performQrCheckIn(params: {
   rawQrText: string;
   userProfile?: UserProfile | null;
   billingSettings?: BillingSettings | null;
-}): Promise<{ date: string }> {
+  homePoloName?: string | null;
+}): Promise<{ date: string; poloId: string; poloName: string | null; isVisitor: boolean }> {
   const firestore = getDb();
   const { student, userUid, rawQrText } = params;
 
@@ -262,9 +271,12 @@ export async function performQrCheckIn(params: {
     );
   }
 
-  if (parsed.poloId !== student.poloId) {
-    throw new Error('Este QR Code pertence a outro polo da rede IFPJJ.');
+  const poloSnap = await getDoc(doc(firestore, 'polos', parsed.poloId));
+  if (!poloSnap.exists() || poloSnap.data().active === false) {
+    throw new Error('Este polo não está ativo para receber check-ins.');
   }
+  const visitedPoloName = String(poloSnap.data().name ?? '').trim() || null;
+  const isVisitor = Boolean(student.poloId && parsed.poloId !== student.poloId);
 
   const attendanceId = `${student.id}_${today}`;
   const existingSnap = await getDoc(doc(firestore, 'attendances', attendanceId));
@@ -277,7 +289,11 @@ export async function performQrCheckIn(params: {
     studentId: student.id,
     studentUid: userUid,
     studentName: student.fullName,
-    poloId: student.poloId,
+    poloId: parsed.poloId,
+    poloName: visitedPoloName,
+    isVisitor,
+    homePoloId: student.poloId || null,
+    homePoloName: params.homePoloName ?? null,
     professorId: student.professorId,
     date: today,
     qrToken: parsed.token,
@@ -297,7 +313,7 @@ export async function performQrCheckIn(params: {
 
   try {
     await batch.commit();
-    return { date: today };
+    return { date: today, poloId: parsed.poloId, poloName: visitedPoloName, isVisitor };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code ?? '';
     if (code === 'permission-denied') {
@@ -318,6 +334,8 @@ export async function submitStudentCheckInRequest(params: {
   schedule: ClassSchedule;
   userProfile?: UserProfile | null;
   billingSettings?: BillingSettings | null;
+  poloName?: string | null;
+  homePoloName?: string | null;
 }): Promise<CheckInRequest> {
   const firestore = getDb();
   const { student, userUid, schedule } = params;
@@ -336,8 +354,17 @@ export async function submitStudentCheckInRequest(params: {
     throw new Error(accessCheck.message);
   }
 
-  if (!schedule.active || schedule.poloId !== student.poloId) {
-    throw new Error('Esta aula não está disponível para o seu polo.');
+  if (!schedule.active) {
+    throw new Error('Esta aula não está ativa no momento.');
+  }
+
+  const isVisitor = Boolean(student.poloId && schedule.poloId !== student.poloId);
+  let resolvedPoloName = params.poloName ?? null;
+  if (!resolvedPoloName) {
+    const poloSnap = await getDoc(doc(firestore, 'polos', schedule.poloId)).catch(() => null);
+    if (poloSnap && poloSnap.exists()) {
+      resolvedPoloName = String(poloSnap.data().name ?? '').trim() || null;
+    }
   }
 
   const now = new Date();
@@ -394,7 +421,11 @@ export async function submitStudentCheckInRequest(params: {
     studentId: student.id,
     studentUid: userUid,
     studentName: student.fullName,
-    poloId: student.poloId,
+    poloId: schedule.poloId,
+    poloName: resolvedPoloName,
+    isVisitor,
+    homePoloId: student.poloId || null,
+    homePoloName: params.homePoloName ?? null,
     professorId: schedule.professorId || student.professorId,
     scheduleId: schedule.id,
     scheduleTitle: schedule.title,
@@ -412,7 +443,11 @@ export async function submitStudentCheckInRequest(params: {
     studentId: student.id,
     studentUid: userUid,
     studentName: student.fullName,
-    poloId: student.poloId,
+    poloId: schedule.poloId,
+    poloName: resolvedPoloName,
+    isVisitor,
+    homePoloId: student.poloId || null,
+    homePoloName: params.homePoloName ?? null,
     professorId: schedule.professorId || student.professorId,
     scheduleId: schedule.id,
     scheduleTitle: schedule.title,
@@ -489,6 +524,10 @@ export async function approveCheckInRequest(
       studentUid: request.studentUid ?? null,
       studentName: request.studentName,
       poloId: request.poloId,
+      poloName: request.poloName ?? null,
+      isVisitor: Boolean(request.isVisitor),
+      homePoloId: request.homePoloId ?? null,
+      homePoloName: request.homePoloName ?? null,
       professorId: reviewer.uid,
       date: request.date,
       qrToken: '',
@@ -559,6 +598,7 @@ export async function approveAllPendingCheckInRequests(
 export async function performStaffSelfCheckIn(params: {
   user: UserProfile;
   poloId: string;
+  poloName?: string | null;
   schedule?: ClassSchedule | null;
   linkedStudent?: Student | null;
   billingSettings?: BillingSettings | null;
@@ -589,6 +629,16 @@ export async function performStaffSelfCheckIn(params: {
     throw new Error('Seu check-in de hoje já foi registrado!');
   }
 
+  const homePoloId = linkedStudent?.poloId || user.poloIds[0] || null;
+  const isVisitor = Boolean(homePoloId && poloId !== homePoloId);
+  let resolvedPoloName = params.poloName ?? null;
+  if (!resolvedPoloName) {
+    const poloSnap = await getDoc(doc(firestore, 'polos', poloId)).catch(() => null);
+    if (poloSnap && poloSnap.exists()) {
+      resolvedPoloName = String(poloSnap.data().name ?? '').trim() || null;
+    }
+  }
+
   const batch = writeBatch(firestore);
   const scheduleTime = schedule ? formatScheduleTimeRange(schedule) : null;
 
@@ -597,6 +647,10 @@ export async function performStaffSelfCheckIn(params: {
     studentUid: user.uid,
     studentName: linkedStudent?.fullName || user.name,
     poloId,
+    poloName: resolvedPoloName,
+    isVisitor,
+    homePoloId,
+    homePoloName: null,
     professorId: schedule?.professorId || user.uid,
     date: today,
     qrToken: '',
@@ -666,10 +720,13 @@ export async function performStaffQrCheckIn(params: {
     );
   }
 
-  const isGlobal = user.role === 'admin' || user.role === 'developer';
-  if (!isGlobal && !user.poloIds.includes(parsed.poloId)) {
-    throw new Error('Este QR Code pertence a um polo ao qual você não está vinculado.');
+  const poloSnap = await getDoc(doc(firestore, 'polos', parsed.poloId));
+  if (!poloSnap.exists() || poloSnap.data().active === false) {
+    throw new Error('Este polo não está ativo para receber check-ins.');
   }
+  const visitedPoloName = String(poloSnap.data().name ?? '').trim() || null;
+  const homePoloId = linkedStudent?.poloId || user.poloIds[0] || null;
+  const isVisitor = Boolean(homePoloId && parsed.poloId !== homePoloId);
 
   const targetStudentId = linkedStudent?.id ?? user.uid;
   const attendanceId = `${targetStudentId}_${today}`;
@@ -685,6 +742,10 @@ export async function performStaffQrCheckIn(params: {
     studentUid: user.uid,
     studentName: linkedStudent?.fullName || user.name,
     poloId: parsed.poloId,
+    poloName: visitedPoloName,
+    isVisitor,
+    homePoloId,
+    homePoloName: null,
     professorId: user.uid,
     date: today,
     qrToken: parsed.token,
@@ -1004,9 +1065,31 @@ export async function undoAttendance(params: {
       lastCheckInDate: updatedCounters.lastCheckInDate,
       updatedAt: serverTimestamp(),
     });
+  } else if (Boolean(attSnap.data().isVisitor)) {
+    // Visitante de outro polo: decrementa o contador do aluno sem expor a ficha para leitura
+    batch.update(studentRef, {
+      classesSinceLastBelt: increment(-1),
+      totalClasses: increment(-1),
+      lastCheckInDate: null,
+      updatedAt: serverTimestamp(),
+    });
   }
 
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (!studentSnap && Boolean(attSnap.data().isVisitor) && code === 'permission-denied') {
+      const fallbackBatch = writeBatch(firestore);
+      fallbackBatch.delete(attRef);
+      if (reqSnap && reqSnap.exists()) {
+        fallbackBatch.delete(reqRef);
+      }
+      await fallbackBatch.commit();
+    } else {
+      throw err;
+    }
+  }
   return { alreadyRemoved: false, updatedCounters };
 }
 

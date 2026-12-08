@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
+import { useForm, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   Bell,
   BellOff,
   Calendar,
   Camera,
+  Crop,
   Phone,
   Ruler,
   Save,
@@ -21,6 +22,8 @@ import {
   isBase64ImageUrl,
   uploadAvatarDataUrl,
   uploadUserAvatar,
+  validateAvatarFile,
+  type AvatarCropRect,
 } from '../../lib/avatar';
 import {
   formatDateBR,
@@ -34,8 +37,10 @@ import {
 } from '../../schemas/student';
 import { getStudentByUidOrEmail, updateStudentSelfProfile } from '../../services/students';
 import { updateUserPhoto } from '../../services/users';
-import type { Student } from '../../types/models';
+import type { AthleteGender, Student } from '../../types/models';
 import { AppShell } from '../../components/layout/AppShell';
+import { CompetitionCategoryCard } from '../../components/students/CompetitionCategoryCard';
+import { AvatarCropModal } from '../../components/ui/AvatarCropModal';
 import { BeltBadge, BeltVisualBar } from '../../components/ui/BeltBadge';
 import { RoleBadge } from '../../components/ui/StatusBadge';
 import { StudentAvatar } from '../../components/ui/StudentAvatar';
@@ -65,6 +70,8 @@ export function StudentProfilePage() {
     studentProfile?.photoUrl ?? userProfile?.photoUrl ?? null,
   );
   const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [cropModalFile, setCropModalFile] = useState<File | null>(null);
+  const [lastOriginalFile, setLastOriginalFile] = useState<File | null>(null);
   const [savingStaffPhoto, setSavingStaffPhoto] = useState(false);
   const [staffPhotoError, setStaffPhotoError] = useState<string | null>(null);
 
@@ -104,6 +111,7 @@ export function StudentProfilePage() {
       photoUrl: activeStudent?.photoUrl ?? userProfile?.photoUrl ?? '',
       phone: activeStudent?.phone ?? '',
       birthDate: activeStudent?.birthDate ?? '',
+      gender: activeStudent?.gender ?? '',
       emergencyContact: activeStudent?.emergencyContact ?? '',
       weightKg:
         activeStudent?.weightKg !== null && activeStudent?.weightKg !== undefined
@@ -127,6 +135,7 @@ export function StudentProfilePage() {
         photoUrl: resolvedPhoto ?? '',
         phone: activeStudent.phone ?? '',
         birthDate: activeStudent.birthDate ?? '',
+        gender: activeStudent.gender ?? '',
         emergencyContact: activeStudent.emergencyContact ?? '',
         weightKg:
           activeStudent.weightKg !== null && activeStudent.weightKg !== undefined
@@ -145,6 +154,7 @@ export function StudentProfilePage() {
     activeStudent?.photoUrl,
     activeStudent?.phone,
     activeStudent?.birthDate,
+    activeStudent?.gender,
     activeStudent?.emergencyContact,
     activeStudent?.weightKg,
     activeStudent?.heightCm,
@@ -152,6 +162,7 @@ export function StudentProfilePage() {
   ]);
 
   const watchedBirthDate = watch('birthDate');
+  const watchedGender = watch('gender');
   const isMinor = isMinorFromBirthDate(watchedBirthDate);
   const isAdult = isAdultFromBirthDate(watchedBirthDate);
 
@@ -175,24 +186,59 @@ export function StudentProfilePage() {
       ? watchedWeight / Math.pow(watchedHeight / 100, 2)
       : null;
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
+    try {
+      validateAvatarFile(file);
+      setCropModalFile(file);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Arquivo de imagem inválido.';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleConfirmCrop = async (crop: AvatarCropRect) => {
+    if (!cropModalFile) return;
+
     setProcessingPhoto(true);
     try {
-      const uploadedUrl = await uploadUserAvatar(userProfile.uid, file);
+      const uploadedUrl = await uploadUserAvatar(userProfile.uid, cropModalFile, crop);
       setPhotoUrl(uploadedUrl);
       setValue('photoUrl', uploadedUrl, { shouldValidate: true });
       setStaffPhotoError(null);
-      showToast('Foto carregada! Clique em "Salvar" para confirmar.', 'info');
+      setLastOriginalFile(cropModalFile);
+      setCropModalFile(null);
+      showToast('Foto ajustada! Clique em "Salvar" para confirmar.', 'info');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao processar a imagem.';
       showToast(msg, 'error');
     } finally {
       setProcessingPhoto(false);
     }
+  };
+
+  const formatProfileSaveError = (err: unknown, fallback: string): string => {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'permission-denied' || code === 'firestore/permission-denied') {
+      return 'Sem permissão para atualizar este perfil no momento. Recarregue a página e tente novamente.';
+    }
+    if (err instanceof Error && err.message) {
+      return err.message;
+    }
+    return fallback;
+  };
+
+  const handleInvalidSubmit = (formErrors: FieldErrors<StudentSelfProfileFormValues>) => {
+    const firstError = Object.values(formErrors).find((item) => item?.message);
+    showToast(
+      firstError?.message
+        ? String(firstError.message)
+        : 'Confira os campos obrigatórios antes de salvar o perfil.',
+      'error',
+    );
   };
 
   const handleSaveStudentAndUser = async (values: StudentSelfProfileFormValues) => {
@@ -210,6 +256,8 @@ export function StudentProfilePage() {
       : null;
     const trimmedPhone = values.phone.trim();
     const trimmedBirthDate = values.birthDate.trim();
+    const resolvedGender: AthleteGender | null =
+      values.gender === 'masculino' || values.gender === 'feminino' ? values.gender : null;
     const trimmedEmergency = values.emergencyContact.trim();
 
     try {
@@ -221,7 +269,8 @@ export function StudentProfilePage() {
           );
           setPhotoUrl(resolvedPhotoToSave);
           setValue('photoUrl', resolvedPhotoToSave);
-        } catch {
+        } catch (uploadErr: unknown) {
+          console.warn('Falha ao migrar avatar Base64 para Storage:', uploadErr);
           // Mantém Data URL caso o upload falhe de forma transitória
         }
       }
@@ -233,6 +282,7 @@ export function StudentProfilePage() {
           heightCm: heightNumber,
           phone: trimmedPhone,
           birthDate: trimmedBirthDate,
+          gender: resolvedGender,
           emergencyContact: trimmedEmergency,
         });
         if (studentProfile) {
@@ -247,6 +297,7 @@ export function StudentProfilePage() {
                   heightCm: heightNumber,
                   phone: trimmedPhone,
                   birthDate: trimmedBirthDate,
+                  gender: resolvedGender,
                   emergencyContact: trimmedEmergency,
                 }
               : prev,
@@ -254,8 +305,12 @@ export function StudentProfilePage() {
         }
       }
       showToast('Perfil atualizado com sucesso!', 'success');
-    } catch {
-      showToast('Erro ao salvar seu perfil. Tente novamente.', 'error');
+    } catch (err: unknown) {
+      console.error('Erro ao salvar perfil com foto:', err);
+      showToast(
+        formatProfileSaveError(err, 'Erro ao salvar seu perfil. Tente novamente.'),
+        'error',
+      );
     }
   };
 
@@ -275,15 +330,20 @@ export function StudentProfilePage() {
             resolvedPhotoToSave,
           );
           setPhotoUrl(resolvedPhotoToSave);
-        } catch {
+        } catch (uploadErr: unknown) {
+          console.warn('Falha ao migrar avatar Base64 para Storage:', uploadErr);
           // Mantém Data URL caso o upload falhe de forma transitória
         }
       }
       await updateUserPhoto(userProfile.uid, resolvedPhotoToSave);
       setStaffPhotoError(null);
       showToast('Foto de perfil atualizada com sucesso!', 'success');
-    } catch {
-      showToast('Erro ao salvar foto de perfil. Tente novamente.', 'error');
+    } catch (err: unknown) {
+      console.error('Erro ao salvar foto de perfil:', err);
+      showToast(
+        formatProfileSaveError(err, 'Erro ao salvar foto de perfil. Tente novamente.'),
+        'error',
+      );
     } finally {
       setSavingStaffPhoto(false);
     }
@@ -338,6 +398,18 @@ export function StudentProfilePage() {
                   ? 'Trocar Foto'
                   : 'Escolher / Tirar Foto'}
             </button>
+
+            {lastOriginalFile ? (
+              <button
+                type="button"
+                disabled={processingPhoto}
+                onClick={() => setCropModalFile(lastOriginalFile)}
+                className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+              >
+                <Crop className="h-4 w-4" />
+                Ajustar enquadramento
+              </button>
+            ) : null}
 
             {!activeStudent ? (
               <button
@@ -428,7 +500,10 @@ export function StudentProfilePage() {
               </div>
             </section>
 
-            <form onSubmit={handleSubmit(handleSaveStudentAndUser)} className="space-y-5">
+            <form
+              onSubmit={handleSubmit(handleSaveStudentAndUser, handleInvalidSubmit)}
+              className="space-y-5"
+            >
               <input type="hidden" {...register('photoUrl')} />
               {photoSection}
 
@@ -485,7 +560,26 @@ export function StudentProfilePage() {
                     ) : null}
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div>
+                    <label
+                      htmlFor="gender"
+                      className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    >
+                      <UserCircle className="h-3.5 w-3.5 text-slate-500" />
+                      Sexo (Categoria de Competição)
+                    </label>
+                    <select
+                      id="gender"
+                      {...register('gender')}
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
+                    >
+                      <option value="">Não informado</option>
+                      <option value="masculino">Masculino</option>
+                      <option value="feminino">Feminino</option>
+                    </select>
+                  </div>
+
+                  <div>
                     <label
                       htmlFor="emergencyContact"
                       className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
@@ -575,6 +669,22 @@ export function StudentProfilePage() {
                     (informativo para acompanhamento de categoria de peso).
                   </div>
                 ) : null}
+
+                <div className="mt-4">
+                  <CompetitionCategoryCard
+                    birthDate={watchedBirthDate}
+                    weightKg={
+                      Number.isFinite(watchedWeight) && watchedWeight > 0 ? watchedWeight : null
+                    }
+                    belt={activeStudent.currentBelt}
+                    gender={
+                      watchedGender === 'masculino' || watchedGender === 'feminino'
+                        ? watchedGender
+                        : null
+                    }
+                    audience="student"
+                  />
+                </div>
 
                 <div className="mt-5 flex justify-end">
                   <button
@@ -798,6 +908,14 @@ export function StudentProfilePage() {
           </div>
         </section>
       </div>
+
+      <AvatarCropModal
+        open={Boolean(cropModalFile)}
+        file={cropModalFile}
+        confirming={processingPhoto}
+        onCancel={() => setCropModalFile(null)}
+        onConfirm={handleConfirmCrop}
+      />
     </AppShell>
   );
 }

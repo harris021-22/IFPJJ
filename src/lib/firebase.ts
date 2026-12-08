@@ -266,6 +266,9 @@ export async function callSendCustomPushAnnouncement(params: {
   body: string;
   audienceType: 'all' | 'students' | 'professors' | 'staff' | 'polo' | 'polo_monitors';
   poloId?: string | null;
+  imageUrl?: string | null;
+  imagePath?: string | null;
+  category?: 'announcement' | 'event';
   url?: string;
 }): Promise<{
   broadcastId: string;
@@ -284,6 +287,9 @@ export async function callSendCustomPushAnnouncement(params: {
         body: string;
         audienceType: 'all' | 'students' | 'professors' | 'staff' | 'polo' | 'polo_monitors';
         poloId?: string | null;
+        imageUrl?: string | null;
+        imagePath?: string | null;
+        category?: 'announcement' | 'event';
         url?: string;
       },
       {

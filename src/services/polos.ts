@@ -43,6 +43,13 @@ function mapPolo(id: string, data: Record<string, unknown>): Polo {
   };
 }
 
+const ACTIVE_POLOS_CACHE_TTL_MS = 5 * 60 * 1000;
+let activePolosCache: { fetchedAt: number; items: Polo[] } | null = null;
+
+export function clearActivePolosCache(): void {
+  activePolosCache = null;
+}
+
 export async function listPolos(): Promise<Polo[]> {
   const firestore = getDb();
   const q = query(collection(firestore, 'polos'), orderBy('name', 'asc'));
@@ -50,7 +57,14 @@ export async function listPolos(): Promise<Polo[]> {
   return snap.docs.map((d) => mapPolo(d.id, d.data()));
 }
 
-export async function listActivePolos(): Promise<Polo[]> {
+export async function listActivePolos(forceRefresh = false): Promise<Polo[]> {
+  if (
+    !forceRefresh &&
+    activePolosCache &&
+    Date.now() - activePolosCache.fetchedAt < ACTIVE_POLOS_CACHE_TTL_MS
+  ) {
+    return activePolosCache.items;
+  }
   const firestore = getDb();
   const q = query(
     collection(firestore, 'polos'),
@@ -58,7 +72,9 @@ export async function listActivePolos(): Promise<Polo[]> {
     orderBy('name', 'asc'),
   );
   const snap = await getDocs(q);
-  return snap.docs.map((d) => mapPolo(d.id, d.data()));
+  const items = snap.docs.map((d) => mapPolo(d.id, d.data()));
+  activePolosCache = { fetchedAt: Date.now(), items };
+  return items;
 }
 
 export async function getPolosByIds(ids: string[]): Promise<Polo[]> {
@@ -129,6 +145,7 @@ export async function createPolo(
     await batch.commit();
   }
 
+  clearActivePolosCache();
   return docRef.id;
 }
 
@@ -181,6 +198,7 @@ export async function updatePolo(
     }
     await batch.commit();
   }
+  clearActivePolosCache();
 }
 
 export async function deletePolo(poloId: string): Promise<void> {
@@ -223,6 +241,7 @@ export async function deletePolo(poloId: string): Promise<void> {
 
   batch.delete(doc(firestore, 'polos', poloId));
   await batch.commit();
+  clearActivePolosCache();
 }
 
 /**

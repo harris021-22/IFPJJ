@@ -31,6 +31,35 @@ const STORAGE_BUCKET_NAME =
 const MURAL_NOTICE_TTL_HOURS = 72;
 const MURAL_NOTICE_TTL_MS = MURAL_NOTICE_TTL_HOURS * 60 * 60 * 1000;
 
+function sanitizeStorageImageUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const clean = rawUrl.trim();
+  if (!clean || clean.length > 1024) return null;
+  return /^https:\/\/firebasestorage\.googleapis\.com\//.test(clean) ? clean : null;
+}
+
+function sanitizeStorageImagePath(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  const clean = rawPath.trim();
+  if (!clean || clean.length > 256 || clean.includes('..')) return null;
+  return /^(mural|events)\/[a-zA-Z0-9_./-]+$/.test(clean) ? clean : null;
+}
+
+function diffCalendarDays(fromYyyyMmDd, toYyyyMmDd) {
+  const mFrom = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fromYyyyMmDd || ''));
+  const mTo = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(toYyyyMmDd || ''));
+  if (!mFrom || !mTo) return null;
+  const fromMs = Date.UTC(Number(mFrom[1]), Number(mFrom[2]) - 1, Number(mFrom[3]), 12);
+  const toMs = Date.UTC(Number(mTo[1]), Number(mTo[2]) - 1, Number(mTo[3]), 12);
+  return Math.round((toMs - fromMs) / 86400000);
+}
+
+function formatYyyyMmDdToBr(yyyyMmDd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(yyyyMmDd || ''));
+  if (!m) return String(yyyyMmDd || '');
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 async function getCallerProfile(request) {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Autenticação obrigatória.');
@@ -64,6 +93,8 @@ async function saveMuralNotice(
     poloName = null,
     targetUid = null,
     targetUids = [],
+    imageUrl = null,
+    imagePath = null,
     url = '/',
     authorName = 'Sistema IFPJJ',
     authorUid = null,
@@ -82,6 +113,8 @@ async function saveMuralNotice(
     poloName: poloName || null,
     targetUid: targetUid || null,
     targetUids: uniqueTargetUids,
+    imageUrl: sanitizeStorageImageUrl(imageUrl),
+    imagePath: sanitizeStorageImagePath(imagePath),
     url: String(url || '/'),
     authorName: String(authorName || 'Sistema IFPJJ'),
     authorUid: authorUid || null,
@@ -91,8 +124,8 @@ async function saveMuralNotice(
 }
 
 /**
- * CRON a cada 6 horas: remove fisicamente do Firestore avisos do mural com mais de 72h,
- * mantendo o banco limpo e reduzindo tráfego de leituras.
+ * CRON a cada 6 horas: remove fisicamente do Firestore avisos do mural com mais de 72h
+ * (e suas imagens próprias em `mural/` no Storage), reduzindo acúmulo e tráfego.
  */
 exports.cleanupExpiredMuralNoticesCron = onSchedule(
   {
@@ -113,6 +146,24 @@ exports.cleanupExpiredMuralNoticesCron = onSchedule(
       .get();
 
     if (expiredSnap.empty) return;
+
+    const bucket = admin.storage().bucket(STORAGE_BUCKET_NAME);
+    const muralImagePaths = [];
+    for (const docSnap of expiredSnap.docs) {
+      const data = docSnap.data() || {};
+      const cleanPath = sanitizeStorageImagePath(data.imagePath);
+      if (cleanPath && cleanPath.startsWith('mural/')) {
+        muralImagePaths.push(cleanPath);
+      }
+    }
+
+    if (muralImagePaths.length > 0) {
+      await Promise.all(
+        [...new Set(muralImagePaths)].map((p) =>
+          bucket.file(p).delete({ ignoreNotFound: true }).catch(() => {}),
+        ),
+      );
+    }
 
     for (let i = 0; i < expiredSnap.docs.length; i += 400) {
       const batch = db.batch();
@@ -152,8 +203,18 @@ async function claimNotificationLog(db, logId, metadata = {}) {
  */
 async function sendPushToUids(
   db,
-  { uids, category, title, body, url = '/', tag = 'ifpjj', highPriority = false },
+  {
+    uids,
+    category,
+    title,
+    body,
+    imageUrl = null,
+    url = '/',
+    tag = 'ifpjj',
+    highPriority = false,
+  },
 ) {
+  const cleanImageUrl = sanitizeStorageImageUrl(imageUrl);
   const uniqueUids = [...new Set((uids || []).filter(Boolean))];
   if (uniqueUids.length === 0) {
     return { sentCount: 0, failedCount: 0, removedTokens: 0, tokenCount: 0 };
@@ -200,13 +261,18 @@ async function sendPushToUids(
     const tokens = batchDocs.map((d) => d.token);
     const response = await messaging.sendEachForMulticast({
       tokens,
-      notification: { title, body },
+      notification: {
+        title,
+        body,
+        ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+      },
       data: {
         title: String(title),
         body: String(body),
         url: String(url),
         category: String(category),
         tag: String(tag),
+        ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
       },
       webpush: {
         headers: {
@@ -218,10 +284,15 @@ async function sendPushToUids(
           body,
           icon: '/icons/icon-192x192.png',
           badge: '/icons/icon-192x192.png',
+          ...(cleanImageUrl ? { image: cleanImageUrl } : {}),
           tag,
           renotify: true,
           requireInteraction: urgent,
-          data: { url, category },
+          data: {
+            url,
+            category,
+            ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+          },
         },
         fcmOptions: {
           link: url,
@@ -1247,8 +1318,17 @@ exports.sendCustomPushAnnouncement = onCall(
       body,
       audienceType = 'all',
       poloId = null,
+      imageUrl = null,
+      imagePath = null,
+      category = 'announcement',
       url = '/mural',
     } = request.data || {};
+
+    const cleanImageUrl = sanitizeStorageImageUrl(imageUrl);
+    const cleanImagePath = sanitizeStorageImagePath(imagePath);
+    const safeCategory = category === 'event' && caller.isAdmin ? 'event' : 'announcement';
+    const muralImagePath =
+      cleanImagePath && cleanImagePath.startsWith('mural/') ? cleanImagePath : null;
 
     const cleanTitle = String(title || '').trim();
     const cleanBody = String(body || '').trim();
@@ -1451,6 +1531,7 @@ exports.sendCustomPushAnnouncement = onCall(
       category: 'announcement',
       title: cleanTitle,
       body: cleanBody,
+      imageUrl: cleanImageUrl,
       url: safeUrl,
       tag: `ifpjj-broadcast-${Date.now()}`,
       highPriority: true,
@@ -1476,11 +1557,13 @@ exports.sendCustomPushAnnouncement = onCall(
             saveMuralNotice(db, {
               title: cleanTitle,
               body: cleanBody,
-              category: 'announcement',
+              category: safeCategory,
               scope: 'polo_monitors',
               poloId: pId,
               poloName: poloNameById.get(pId) || poloName,
               targetUids: monitorUidsByPolo.get(pId) || [],
+              imageUrl: cleanImageUrl,
+              imagePath: muralImagePath,
               url: safeUrl,
               authorName,
               authorUid: caller.uid,
@@ -1490,11 +1573,13 @@ exports.sendCustomPushAnnouncement = onCall(
             saveMuralNotice(db, {
               title: cleanTitle,
               body: cleanBody,
-              category: 'announcement',
+              category: safeCategory,
               scope: audienceType,
               poloId: audienceType === 'polo' ? String(poloId) : null,
               poloName,
               targetUids: audienceType === 'polo' ? targetUids : [],
+              imageUrl: cleanImageUrl,
+              imagePath: muralImagePath,
               url: safeUrl,
               authorName,
               authorUid: caller.uid,
@@ -1512,6 +1597,7 @@ exports.sendCustomPushAnnouncement = onCall(
             ? String(poloId)
             : null,
         poloName,
+        imageUrl: cleanImageUrl,
         url: safeUrl,
         sentByUid: caller.uid,
         sentByName: authorName,
@@ -1555,5 +1641,144 @@ exports.sendTestPushNotification = onCall(
       sentCount: result.sentCount,
       tokenCount: result.tokenCount,
     };
+  },
+);
+
+/**
+ * CRON diário às 08:00 BRT: envia lembretes recorrentes automáticos para eventos futuros
+ * do Calendário configurados pelo Administrador/Desenvolvedor.
+ */
+exports.eventRemindersCron = onSchedule(
+  {
+    schedule: '0 8 * * *',
+    timeZone: 'America/Sao_Paulo',
+    region: REGION,
+    maxInstances: 1,
+  },
+  async () => {
+    const db = admin.firestore();
+    const { yyyyMmDd } = getBrasiliaDateTimeParts(new Date());
+
+    const eventsSnap = await db
+      .collection('calendarEvents')
+      .where('date', '>=', yyyyMmDd)
+      .get();
+
+    if (eventsSnap.empty) return;
+
+    const matchingReminders = [];
+    for (const evDoc of eventsSnap.docs) {
+      const ev = { id: evDoc.id, ...evDoc.data() };
+      if (!ev.reminderEnabled || !Array.isArray(ev.reminderDaysBefore)) continue;
+      const daysUntil = diffCalendarDays(yyyyMmDd, ev.date);
+      if (daysUntil === null || daysUntil < 0) continue;
+      const normalizedDays = ev.reminderDaysBefore
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n));
+      if (!normalizedDays.includes(daysUntil)) continue;
+      matchingReminders.push({ event: ev, daysUntil });
+    }
+
+    if (matchingReminders.length === 0) return;
+
+    let allActiveUserIds = null;
+    const poloAudienceCache = new Map();
+
+    const getAllActiveUserIds = async () => {
+      if (allActiveUserIds) return allActiveUserIds;
+      const snap = await db.collection('users').where('active', '==', true).get();
+      allActiveUserIds = snap.docs.map((d) => d.id);
+      return allActiveUserIds;
+    };
+
+    const getPoloTargetUids = async (targetPoloId) => {
+      if (poloAudienceCache.has(targetPoloId)) {
+        return poloAudienceCache.get(targetPoloId);
+      }
+      const [studentsSnap, staffSnap] = await Promise.all([
+        db
+          .collection('students')
+          .where('poloId', '==', targetPoloId)
+          .where('status', '==', 'ativo')
+          .get(),
+        db
+          .collection('users')
+          .where('active', '==', true)
+          .where('poloIds', 'array-contains', targetPoloId)
+          .get(),
+      ]);
+      const uidSet = new Set();
+      studentsSnap.docs.forEach((d) => {
+        const s = d.data() || {};
+        const uid = s.uid || d.id;
+        if (uid) uidSet.add(uid);
+      });
+      staffSnap.docs.forEach((d) => {
+        uidSet.add(d.id);
+      });
+      const list = Array.from(uidSet);
+      poloAudienceCache.set(targetPoloId, list);
+      return list;
+    };
+
+    for (const { event: ev, daysUntil } of matchingReminders) {
+      const dedupeKey = `event_${ev.id}_${daysUntil}d_${yyyyMmDd}`;
+      const claimed = await claimNotificationLog(db, dedupeKey, {
+        type: 'event',
+        eventId: ev.id,
+        daysUntil,
+        date: yyyyMmDd,
+      });
+      if (!claimed) continue;
+
+      const isPoloScoped = ev.scope === 'polo' && Boolean(ev.poloId);
+      const targetUids = isPoloScoped
+        ? await getPoloTargetUids(String(ev.poloId))
+        : await getAllActiveUserIds();
+      if (targetUids.length === 0) continue;
+
+      const dateBr = formatYyyyMmDdToBr(ev.date);
+      const rawTitle =
+        daysUntil === 0
+          ? `É hoje: ${ev.title}`
+          : daysUntil === 1
+            ? `Amanhã: ${ev.title}`
+            : `Faltam ${daysUntil} dias: ${ev.title}`;
+      const cleanTitle = String(rawTitle).trim().slice(0, 80);
+
+      const parts = [dateBr];
+      if (ev.startTime) parts.push(`às ${ev.startTime}`);
+      if (ev.location) parts.push(String(ev.location).trim());
+      if (ev.description) parts.push(String(ev.description).trim());
+      const cleanBody = parts.join(' • ').slice(0, 240);
+      const cleanImageUrl = sanitizeStorageImageUrl(ev.imageUrl);
+
+      await Promise.all([
+        sendPushToUids(db, {
+          uids: targetUids,
+          category: 'announcement',
+          title: cleanTitle,
+          body: cleanBody,
+          imageUrl: cleanImageUrl,
+          url: '/mural?tab=calendario',
+          tag: `ifpjj-event-${ev.id}-${daysUntil}`,
+          highPriority: daysUntil <= 1,
+        }),
+        saveMuralNotice(db, {
+          title: cleanTitle,
+          body: cleanBody,
+          category: 'event',
+          scope: isPoloScoped ? 'polo' : 'all',
+          poloId: isPoloScoped ? String(ev.poloId) : null,
+          poloName: isPoloScoped ? ev.poloName || null : null,
+          targetUids: isPoloScoped ? targetUids : [],
+          imageUrl: cleanImageUrl,
+          imagePath: null,
+          url: '/mural?tab=calendario',
+          authorName: 'Calendário IFPJJ',
+          authorUid: ev.createdByUid || null,
+        }),
+      ]);
+    }
   },
 );

@@ -7,6 +7,7 @@ import { PushNotificationsProvider } from './contexts/PushNotificationsContext';
 import { PwaInstallProvider } from './contexts/PwaInstallContext';
 import { InstallPwaModal } from './components/layout/InstallPwaModal';
 import { LatestNoticeModal } from './components/layout/LatestNoticeModal';
+import { RequiredProfilePhotoModal } from './components/layout/RequiredProfilePhotoModal';
 import { getHomePathForRole, ProtectedRoute } from './components/layout/ProtectedRoute';
 import { ToastProvider } from './components/ui/Toast';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
@@ -117,6 +118,7 @@ export function App() {
                 <SwNavigationBridge />
                 <InstallPwaModal />
                 <LatestNoticeModal />
+                <RequiredProfilePhotoModal />
                 <Routes>
             <Route path="/" element={<RootRedirect />} />
             <Route path="/setup" element={<FirebaseSetupPage />} />

@@ -34,6 +34,7 @@ import { BeltBadge, BeltVisualBar } from '../ui/BeltBadge';
 import { Modal } from '../ui/Modal';
 import { PaymentStatusBadge, RoleBadge, StudentStatusBadge } from '../ui/StatusBadge';
 import { StudentAvatar } from '../ui/StudentAvatar';
+import { CompetitionCategoryCard } from './CompetitionCategoryCard';
 import { useToast } from '../ui/Toast';
 import { ManualAttendanceModal, type ManualAttendanceChangedPayload } from './ManualAttendanceModal';
 
@@ -281,6 +282,15 @@ export function StudentDetailModal({
           </div>
         </div>
 
+        {/* Categoria de Competição (FJJERJ Com Kimono) */}
+        <CompetitionCategoryCard
+          birthDate={student.birthDate}
+          weightKg={student.weightKg}
+          belt={student.currentBelt}
+          gender={student.gender}
+          audience="staff"
+        />
+
         {/* Dados de Contato */}
         <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm sm:grid-cols-2">
           <div className="flex items-center gap-2 text-slate-700">
@@ -323,6 +333,17 @@ export function StudentDetailModal({
               {student.heightCm !== null && student.heightCm !== undefined
                 ? `${student.heightCm} cm`
                 : 'Não informada'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-slate-700">
+            <UserCheck className="h-4 w-4 text-slate-400" />
+            <span>
+              Sexo:{' '}
+              {student.gender === 'masculino'
+                ? 'Masculino'
+                : student.gender === 'feminino'
+                  ? 'Feminino'
+                  : 'Não informado'}
             </span>
           </div>
         </div>

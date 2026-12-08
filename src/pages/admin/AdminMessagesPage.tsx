@@ -1,20 +1,23 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BellRing,
   CheckCircle2,
   History,
+  ImagePlus,
   Info,
   Megaphone,
   RefreshCw,
   Send,
   Smartphone,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePushNotifications } from '../../contexts/PushNotificationsContext';
 import { formatDateTimeBR } from '../../lib/dates';
 import { callSendCustomPushAnnouncement } from '../../lib/firebase';
+import { deleteStorageFileByPath, uploadMuralImage } from '../../lib/media';
 import { listPolos } from '../../services/polos';
 import {
   getActivePushSubscriptionsStats,
@@ -52,6 +55,10 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [url, setUrl] = useState('/mural');
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [imagePath, setImagePath] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isProfessor && !['polo', 'polo_monitors'].includes(audienceType)) {
@@ -164,6 +171,8 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
           audienceType === 'polo' || audienceType === 'polo_monitors'
             ? poloId || null
             : null,
+        imageUrl,
+        imagePath,
         url,
       });
       if (res.sentCount > 0) {
@@ -179,6 +188,8 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
       }
       setTitle('');
       setBody('');
+      setImageUrl(null);
+      setImagePath(null);
       await loadData();
     } catch (err: unknown) {
       showToast(
@@ -187,6 +198,37 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
       );
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleNoticePhotoChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !userProfile) return;
+
+    const previousPath = imagePath;
+    setUploadingImage(true);
+    try {
+      const uploaded = await uploadMuralImage(userProfile.uid, file);
+      setImageUrl(uploaded.imageUrl);
+      setImagePath(uploaded.imagePath);
+      if (previousPath && previousPath !== uploaded.imagePath) {
+        void deleteStorageFileByPath(previousPath);
+      }
+      showToast('Foto anexada ao aviso!', 'success');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Erro ao enviar foto do aviso.', 'error');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleRemoveNoticePhoto = () => {
+    const currentPath = imagePath;
+    setImageUrl(null);
+    setImagePath(null);
+    if (currentPath) {
+      void deleteStorageFileByPath(currentPath);
     }
   };
 
@@ -367,6 +409,7 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
                     className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
                   >
                     <option value="/mural">Mural de Avisos (Padrão)</option>
+                    <option value="/mural?tab=calendario">Calendário de Eventos</option>
                     <option value="/minha-mensalidade">Minha Mensalidade</option>
                     <option value="/professor/horarios">Horários de Aula</option>
                   </select>
@@ -385,6 +428,7 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
                   className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
                 >
                   <option value="/mural">Mural de Avisos (Padrão)</option>
+                  <option value="/mural?tab=calendario">Calendário de Eventos</option>
                   {isGlobalManager ? (
                     <option value="/minha-mensalidade">Minha Mensalidade</option>
                   ) : null}
@@ -435,10 +479,62 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
               />
             </div>
 
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-slate-700 uppercase">
+                Foto do Aviso (opcional)
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleNoticePhotoChange(e)}
+                className="hidden"
+              />
+              {imageUrl ? (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <img
+                    src={imageUrl}
+                    alt="Prévia da foto do aviso"
+                    className="max-h-56 w-full rounded-lg object-cover"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={uploadingImage || sending}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      {uploadingImage ? 'Enviando...' : 'Trocar Foto'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploadingImage || sending}
+                      onClick={handleRemoveNoticePhoto}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Remover
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={uploadingImage || sending}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 hover:border-slate-400 hover:bg-slate-100 disabled:opacity-60"
+                >
+                  <ImagePlus className="h-4 w-4 text-[#C81E1E]" />
+                  {uploadingImage ? 'Comprimindo e enviando...' : 'Anexar Foto / Banner'}
+                </button>
+              )}
+            </div>
+
             <div className="flex justify-end border-t border-slate-100 pt-3">
               <button
                 type="submit"
-                disabled={sending || disableProfessorSubmit}
+                disabled={sending || uploadingImage || disableProfessorSubmit}
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#C81E1E] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#9B1C1C] disabled:opacity-60"
               >
                 <Send className="h-4 w-4" />
@@ -469,6 +565,13 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
               <p className="mt-1 text-xs leading-relaxed text-slate-200">
                 {body.trim() || 'Digite a mensagem ao lado para visualizar como o destinatário receberá.'}
               </p>
+              {imageUrl ? (
+                <img
+                  src={imageUrl}
+                  alt="Prévia do banner na notificação"
+                  className="mt-3 max-h-40 w-full rounded-xl object-cover"
+                />
+              ) : null}
             </div>
 
             <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
@@ -508,9 +611,19 @@ export function AdminMessagesPage({ embedded = false }: { embedded?: boolean } =
                   className="rounded-xl border border-slate-100 bg-slate-50 p-4 text-sm"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="font-bold text-slate-900">{item.title}</p>
-                      <p className="mt-1 text-xs text-slate-700">{item.body}</p>
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      {item.imageUrl ? (
+                        <img
+                          src={item.imageUrl}
+                          alt={`Foto do aviso ${item.title}`}
+                          className="h-14 w-14 shrink-0 rounded-lg border border-slate-200 object-cover"
+                          loading="lazy"
+                        />
+                      ) : null}
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900">{item.title}</p>
+                        <p className="mt-1 text-xs text-slate-700">{item.body}</p>
+                      </div>
                     </div>
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
                       <CheckCircle2 className="h-3 w-3" />
